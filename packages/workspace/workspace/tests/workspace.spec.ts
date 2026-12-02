@@ -15,6 +15,7 @@ import type { SessionPersistenceRevision } from '@deepseek-ai/dsh-session-persis
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import { MemoryMediaPool, MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import WorkspaceRegistry, {
+  WorkspaceId as brandWorkspaceId,
   type WorkspaceId,
   type workspaceDomainState,
   WorkspaceMoveInvalidError,
@@ -783,6 +784,10 @@ describe('Workspace session ordering', () => {
 })
 
 describe('workspace relocate', () => {
+  it('brands workspace ids for callers that import the helper', () => {
+    expect(brandWorkspaceId('relocate-brand')).toBe('relocate-brand')
+  })
+
   it('rewrites the stored path, keeps missing-directory members, and rejects path conflicts', async () => {
     const oldDir = await makeDir('relocate-old')
     const newDir = await makeDir('relocate-new')
@@ -797,6 +802,10 @@ describe('workspace relocate', () => {
     await expect(registry.relocate(workspace.id, join(base, 'relocate-missing'))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(registry.relocate(workspace.id, other.path)).rejects.toThrow(/already owns that path/)
     await expect(registry.relocate(brandString<WorkspaceId>('missing'), newDir)).rejects.toThrow(/unknown workspace/)
+    const notDir = join(base, 'relocate-file')
+    await writeFile(notDir, 'not a directory')
+    await expect(registry.relocate(workspace.id, notDir)).rejects.toThrow(/path is not a directory/)
+    expect(registry.workspaceForSession(brandString<SessionId>('unowned'))).toBeUndefined()
 
     const relocated = await registry.relocate(workspace.id, newDir)
     expect(relocated.path).toBe(await realpath(newDir))
@@ -804,6 +813,39 @@ describe('workspace relocate', () => {
     expect(registry.workspaceForSession(brandString<SessionId>('kept'))?.id).toBe(workspace.id)
     expect(storedRecord(pool, workspace.id).path).toBe(await realpath(newDir))
     expect(other.path).toBe(await realpath(otherDir))
+
+    // Idempotent relocate keeps the same record when the path is unchanged.
+    const again = await registry.relocate(workspace.id, newDir)
+    expect(again.path).toBe(await realpath(newDir))
+    expect(storedRecord(pool, workspace.id).path).toBe(await realpath(newDir))
+  })
+
+  it('refreshes live and unreadable session indexes before rewriting the path', async () => {
+    const oldDir = await makeDir('relocate-live-old')
+    const newDir = await makeDir('relocate-live-new')
+    const canonicalOld = await realpath(oldDir)
+    const live = header('live-kept', oldDir)
+    const workspaceId = 'relocate-live-ws'
+    // Seed membership that includes a ghost id never present in persistence so
+    // refreshSessionIndex falls through to a failing header read.
+    const pool = storedPool(
+      [[workspaceId, record(canonicalOld, ['live-kept', 'ghost-missing'])]],
+      { initialized: true, workspaceIds: [workspaceId], archivedSessionIds: [], pinnedSessionIds: [] },
+    )
+    const { ctx, registry } = await harness({
+      pool,
+      sessions: [live],
+      liveSessions: [live],
+    })
+    onTestFinished(() => ctx.fiber.dispose())
+    await rm(oldDir, { recursive: true })
+
+    const relocated = await registry.relocate(brandString<WorkspaceId>(workspaceId), newDir)
+    expect(relocated.path).toBe(await realpath(newDir))
+    expect(relocated.sessionIds).toEqual(['live-kept'])
+    expect(storedRecord(pool, workspaceId).path).toBe(await realpath(newDir))
+    // Mutate prunes headers that stay invalid after the failed refresh read.
+    expect(storedRecord(pool, workspaceId).sessionIds).toEqual(['live-kept'])
   })
 })
 

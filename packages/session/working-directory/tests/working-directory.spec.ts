@@ -139,6 +139,27 @@ describe('Session working directories', () => {
     })])
   })
 
+  it('does not swallow non-unavailable failures while probing the origin during ensure', async () => {
+    await using f = await fixture()
+    const origin = join(f.root, 'original')
+    await mkdir(origin)
+    const agent = await f.harness.create(brandString<SessionId>('ensure-abort'), {}, { cwd: origin })
+    await rm(origin, { recursive: true })
+    const resolve = f.ctx.fs.resolve.bind(f.ctx.fs)
+    let originResolves = 0
+    vi.spyOn(f.ctx.fs, 'resolve').mockImplementation(async (path, options) => {
+      if (path === origin) {
+        originResolves += 1
+        // First resolve inspects the missing current directory; the recovery
+        // probe must surface unexpected faults instead of treating them as
+        // WORKING_DIRECTORY_UNAVAILABLE.
+        if (originResolves > 1) throw new TypeError('simulated resolve fault')
+      }
+      return resolve(path, options)
+    })
+    await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toThrow('simulated resolve fault')
+  })
+
   it('rejects files, empty paths, and cancelled changes without changing state', async () => {
     await using f = await fixture()
     await writeFile(join(f.root, 'file'), '')
