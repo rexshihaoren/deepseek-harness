@@ -1270,7 +1270,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return { artifacts, revisions }
   }
 
-  /** Read one listed generation header; an unsupported or corrupt log is not a listed Session. */
+  /**
+   * Read one listed generation header; an unsupported or corrupt log is not a listed Session. Omitting it
+   * silently would hide it from every listing with no trace, so this reports its path and reason first.
+   */
   private async readListedHeader(
     selected: ResolvedJsonlGeneration,
     signal?: AbortSignal,
@@ -1279,6 +1282,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       return await this.readGenerationHeader(selected, undefined, signal)
     } catch (error: unknown) {
       if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) {
+        this.ctx.logger.warn(`${name}: session log ${selected.sourcePath} is not listed: ${String(error)}`)
         return undefined
       }
       throw error

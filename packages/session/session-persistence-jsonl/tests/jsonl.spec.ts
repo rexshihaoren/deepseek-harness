@@ -581,8 +581,10 @@ describe('JsonlSessionPersistence: stored-format refusals', () => {
       expect(failure?.message).toMatch(/written by a newer harness.*upgrade the harness/)
       expect(failure?.message).toContain(`(raw log: ${path})`)
     }
-    // Listing skips the unreadable header instead of failing the whole root.
+    // Listing skips the unreadable header instead of failing the whole root, but reports why.
+    const warn = vi.spyOn(ctx.logger, 'warn')
     expect(await ctx.sessionPersistence.list()).toEqual([])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(path))
   })
 
   it('classifies an unparsable future generation header as corruption', async () => {
