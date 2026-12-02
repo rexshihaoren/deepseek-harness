@@ -214,6 +214,34 @@ export class WorkspaceRegistry extends Service {
       this.missingSessionPaths.delete(id)
       this.invalidSessionPaths.delete(id)
     },
+    assertPathAvailable: (id, path) => {
+      for (const other of this.entities.values()) {
+        if (other.id !== id && other.path === path) {
+          throw new Error(
+            `cannot relocate workspace '${id}' to '${path}': `
+            + `workspace '${other.id}' already owns that path`,
+          )
+        }
+      }
+    },
+    refreshSessionIndex: async (id) => {
+      const live = this.ctx.get('sessions')?.get(id)?.header
+      if (live !== undefined) {
+        await this.indexHeader(live)
+        return
+      }
+      const cached = this.headers.get(id)
+      if (cached !== undefined) {
+        await this.indexHeader(cached)
+        return
+      }
+      try {
+        await this.indexHeader(await this.readSessionHeader(id))
+      } catch (error) {
+        // Leave the prior index entry; mutate prunes headers that stay invalid.
+        void error
+      }
+    },
   }
 
   constructor(ctx: Context) {
@@ -334,6 +362,39 @@ export class WorkspaceRegistry extends Service {
    */
   delete(id: WorkspaceId): Promise<boolean> {
     return this.enqueueOperation(() => this.deleteKnown(id))
+  }
+
+  /**
+   * Move one Workspace's stored directory to another existing path. Rejects
+   * when the id is unknown, the path is not an existing directory, or another
+   * Workspace already owns the canonical path. Session membership follows
+   * {@link Workspace.relocate}.
+   * @param id - Workspace registration to rewrite.
+   * @param path - Existing directory in a fully qualified path spelling.
+   * @returns the relocated Workspace.
+   */
+  relocate(id: WorkspaceId, path: string): Promise<Workspace> {
+    return this.enqueueOperation(async () => {
+      const entity = this.entities.get(id)
+      if (entity === undefined) {
+        throw new Error(`cannot relocate unknown workspace '${id}'`)
+      }
+      await entity.relocate(path)
+      return entity
+    })
+  }
+
+  /**
+   * Find the Workspace that accounts a Session, if any. Membership uses the
+   * same filtered {@link Workspace.sessionIds} view as grouping surfaces.
+   * @param sessionId - Session to look up.
+   * @returns the owning Workspace, or `undefined` when unaccounted.
+   */
+  workspaceForSession(sessionId: SessionId): Workspace | undefined {
+    for (const entity of this.list()) {
+      if (entity.sessionIds.includes(sessionId)) return entity
+    }
+    return undefined
   }
 
   /**

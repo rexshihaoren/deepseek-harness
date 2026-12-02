@@ -67,6 +67,13 @@ export interface IWorkspaces {
    */
   rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>
   /**
+   * Point a Workspace at another existing directory after the project folder moved.
+   * @param workspaceId - target Workspace.
+   * @param path - existing absolute directory.
+   * @returns the relocated Workspace.
+   */
+  relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView>
+  /**
    * Delete a Workspace registration without deleting Sessions or files.
    * @param workspaceId - target Workspace.
    */
@@ -142,6 +149,12 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView> {
     const result = await this.model.rename(workspaceId, title)
     if (!result.ok) throw commandError('rename', result.error)
+    return result.value.workspace
+  }
+
+  async relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView> {
+    const result = await this.model.relocate(workspaceId, path)
+    if (!result.ok) throw commandError('relocate', result.error)
     return result.value.workspace
   }
 

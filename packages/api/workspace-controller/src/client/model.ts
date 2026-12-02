@@ -125,6 +125,18 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   }
 
   /**
+   * Relocate a Workspace and merge the unary result immediately.
+   * @param workspaceId - target Workspace.
+   * @param path - existing absolute directory.
+   * @returns generated Remote result.
+   */
+  async relocate(workspaceId: WorkspaceId, path: string): Promise<RemoteResult<WorkspaceValue>> {
+    const result = await this.remote.relocate({ workspaceId, path })
+    if (result.ok) this.upsert(result.value.workspace)
+    return result
+  }
+
+  /**
    * Delete a Workspace and remove it from the local projection immediately.
    * @param workspaceId - target Workspace.
    * @returns generated Remote result.

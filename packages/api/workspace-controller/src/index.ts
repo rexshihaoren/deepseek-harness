@@ -24,6 +24,7 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -119,6 +120,18 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('rename')
   rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue> {
     return this.commands.rename(request)
+  }
+
+  /**
+   * Point one Workspace at another existing directory after the project folder moved.
+   * Accounted Sessions keep membership when their recorded cwd is missing; the
+   * working-directory service recovers those Sessions to the new path on the next turn.
+   * @param request - Workspace identity and new directory path.
+   * @returns the updated Workspace projection.
+   */
+  @Remote('relocate')
+  relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue> {
+    return this.commands.relocate(request)
   }
 
   /**

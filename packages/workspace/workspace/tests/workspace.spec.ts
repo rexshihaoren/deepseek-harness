@@ -782,6 +782,31 @@ describe('Workspace session ordering', () => {
 
 })
 
+describe('workspace relocate', () => {
+  it('rewrites the stored path, keeps missing-directory members, and rejects path conflicts', async () => {
+    const oldDir = await makeDir('relocate-old')
+    const newDir = await makeDir('relocate-new')
+    const otherDir = await makeDir('relocate-other')
+    const { ctx, registry, pool } = await harness({ sessions: [header('kept', oldDir)] })
+    onTestFinished(() => ctx.fiber.dispose())
+    const workspace = await registry.create(oldDir)
+    await workspace.attachSession(brandString<SessionId>('kept'))
+    const other = await registry.create(otherDir)
+    await rm(oldDir, { recursive: true })
+
+    await expect(registry.relocate(workspace.id, join(base, 'relocate-missing'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(registry.relocate(workspace.id, other.path)).rejects.toThrow(/already owns that path/)
+    await expect(registry.relocate(brandString<WorkspaceId>('missing'), newDir)).rejects.toThrow(/unknown workspace/)
+
+    const relocated = await registry.relocate(workspace.id, newDir)
+    expect(relocated.path).toBe(await realpath(newDir))
+    expect(relocated.sessionIds).toEqual(['kept'])
+    expect(registry.workspaceForSession(brandString<SessionId>('kept'))?.id).toBe(workspace.id)
+    expect(storedRecord(pool, workspace.id).path).toBe(await realpath(newDir))
+    expect(other.path).toBe(await realpath(otherDir))
+  })
+})
+
 describe('header-validated membership projection', () => {
   it('preserves owned sessions and manual order after directory removal and restart', async () => {
     const dir = await makeDir('removed-owned')

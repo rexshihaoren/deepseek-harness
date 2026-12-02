@@ -6,7 +6,7 @@ A Session's active directory is owned by [`dsh-working-directory`](../../package
 
 ## Directory selection
 
-`ctx.workingDirectory.get(session)` reads the logged value. `ensure(agent)` validates it and restores the original project when the directory disappeared. `set(agent, path)` validates and records a move that a Host operation chose, such as worktree creation, the forge panel, or an SDK request; the model has no tool that moves the directory. Sessions without a header directory use the configured runtime fallback; an unavailable fallback produces an error.
+`ctx.workingDirectory.get(session)` reads the logged value. `ensure(agent)` validates it and restores the original project when the directory disappeared. When both are missing and the optional Workspace registry accounts the Session under a directory that still exists (including after a Host workspace relocate), `ensure` recovers to that Workspace path. `set(agent, path)` validates and records a move that a Host operation chose, such as worktree creation, the forge panel, or an SDK request; the model has no tool that moves the directory. Sessions without a header directory use the configured runtime fallback; an unavailable fallback produces an error.
 
 `get` is the one read of a Session's directory: relative paths resolve from it, and it is the workspace root for everything that follows the Session's checkout. Every change the service records is a `workspace-root/change`. A log written while the model could move the directory holds `working-directory/change` events, which have no writer now. The service ignores them: such a Session resumes in its original project, or in the directory of its last `workspace-root/change`, and the next request's context reports the directory.
 
@@ -44,12 +44,16 @@ get(session: Session): string
 
 /**
  * Validate the current directory and restore the original project when it disappeared.
+ * When both are missing, recover to the Session's Workspace directory when the optional
+ * workspace registry accounts the Session and that directory exists (for example after
+ * a Host workspace relocate).
  * @param agent - live or unpublished Agent owning the Session.
  * @param signal - cancellation for filesystem inspection.
  * @returns the existing directory; recovery is committed before fulfillment. A notice failure is
  * warned without reverting the committed state.
- * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also
- *   unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.
+ * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project,
+ *   Workspace directory, and current directory are all unavailable or the service is disposed,
+ *   or the rejection of a `working-directory/access` listener.
  */
 ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 

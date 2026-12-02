@@ -72,8 +72,9 @@ export interface Workspace {
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
-   * time (trailing slashes, `..`, and symlinks all resolved). Never rewritten
-   * afterwards, even when the directory disappears (see {@link status}).
+   * or the last {@link relocate}. Trailing slashes, `..`, and symlinks are
+   * resolved. A missing directory does not rewrite the path by itself
+   * (see {@link status}); only {@link relocate} changes it.
    */
   readonly path: string
 
@@ -111,6 +112,18 @@ export interface Workspace {
    * @returns resolution after durability.
    */
   setTitle(title: string): Promise<void>
+
+  /**
+   * Point this Workspace at another existing directory. The path is
+   * canonicalized through `fs.realpath`; a relative, nonexistent, or
+   * non-directory path rejects without writing. Callers must ensure no
+   * other Workspace already owns the canonical path.
+   * Accounted Sessions keep their slots when their recorded cwd is missing;
+   * Sessions whose cwd resolves to a different existing directory are pruned.
+   * @param path - Existing directory in a fully qualified path spelling.
+   * @returns resolution after durability.
+   */
+  relocate(path: string): Promise<void>
 
   /**
    * Prepend a session to this workspace's candidate account. An already

@@ -25,6 +25,7 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -88,6 +89,44 @@ export class WorkspaceCommands {
         await workspace.setTitle(title)
       }
       return { workspace: workspaceView(workspace) }
+    })
+  }
+
+  /**
+   * Point one Workspace at another existing directory.
+   * @param request - Workspace identity and new directory path.
+   * @returns the updated Workspace projection.
+   */
+  relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue> {
+    return this.enqueue(async () => {
+      this.requireWorkspace(request.workspaceId)
+      try {
+        const workspace = await this.ctx.workspaceRegistry.relocate(
+          brandString<WorkspaceId>(request.workspaceId),
+          request.path,
+        )
+        return { workspace: workspaceView(workspace) }
+      } catch (error) {
+        if (remoteErrorOf(error) !== undefined) throw error
+        const message = errorMessage(error)
+        if (message.includes('already owns that path')) {
+          throw new RemoteError(
+            'workspace/invalid-path',
+            `cannot relocate Workspace "${request.workspaceId}" to "${request.path}": ${message}`,
+            { path: request.path },
+            { cause: error },
+          )
+        }
+        if (message.includes('unknown workspace')) {
+          throw workspaceNotFound(request.workspaceId)
+        }
+        throw new RemoteError(
+          'workspace/invalid-path',
+          `cannot relocate Workspace "${request.workspaceId}" to "${request.path}": ${message}`,
+          { path: request.path },
+          { cause: error },
+        )
+      }
     })
   }
 

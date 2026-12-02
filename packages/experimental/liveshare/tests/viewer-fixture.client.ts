@@ -526,6 +526,7 @@ interface WorkspaceView {
 interface WorkspaceCreateRequest { readonly path: string }
 interface WorkspaceCreateValue { readonly workspace: WorkspaceView; readonly created: boolean }
 interface WorkspaceRenameRequest { readonly workspaceId: WorkspaceId; readonly title: string }
+interface WorkspaceRelocateRequest { readonly workspaceId: WorkspaceId; readonly path: string }
 interface WorkspaceValue { readonly workspace: WorkspaceView }
 interface WorkspaceDeleteRequest { readonly workspaceId: WorkspaceId }
 interface WorkspaceDeleteValue { readonly deleted: true }
@@ -561,6 +562,7 @@ type WorkspaceFollowFrame =
 interface FixtureWorkspaceApi {
   create(request: WorkspaceCreateRequest): Promise<ConnectionRpcResult<WorkspaceCreateValue>>
   rename(request: WorkspaceRenameRequest): Promise<ConnectionRpcResult<WorkspaceValue>>
+  relocate(request: WorkspaceRelocateRequest): Promise<ConnectionRpcResult<WorkspaceValue>>
   delete(request: WorkspaceDeleteRequest): Promise<ConnectionRpcResult<WorkspaceDeleteValue>>
   insertBefore(request: WorkspaceInsertBeforeRequest): Promise<ConnectionRpcResult<WorkspaceOrderValue>>
   insertSessionBefore(request: WorkspaceInsertSessionBeforeRequest): Promise<ConnectionRpcResult<WorkspaceValue>>
@@ -3913,6 +3915,28 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       }
       return sessionOk({ workspace: workspaceSnapshot(workspace) })
     },
+    relocate: (request) => {
+      const workspace = workspaces.find(candidate => candidate.workspaceId === request.workspaceId)
+      if (workspace === undefined) {
+        return sessionErr({
+          code: 'workspace/not-found',
+          message: `no workspace ${request.workspaceId}`,
+          details: { workspaceId: request.workspaceId },
+        })
+      }
+      if (workspaces.some(candidate =>
+        candidate.workspaceId !== request.workspaceId && candidate.path === request.path)) {
+        return sessionErr({
+          code: 'workspace/invalid-path',
+          message: `cannot relocate workspace to '${request.path}': path already owned`,
+          details: { path: request.path },
+        })
+      }
+      workspace.path = request.path
+      workspace.updatedAt = new Date().toISOString()
+      emitWorkspace({ type: 'upsert', workspace: workspaceSnapshot(workspace) })
+      return sessionOk({ workspace: workspaceSnapshot(workspace) })
+    },
     delete: (request) => {
       const index = workspaces.findIndex(workspace => workspace.workspaceId === request.workspaceId)
       if (index === -1) {
@@ -4192,6 +4216,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         case '$events/result': return Promise.resolve(answerRemoteEvent(parseFixtureRemoteEventResult(args)))
         case 'workspace/create': return workspaceApi.create(request as WorkspaceCreateRequest)
         case 'workspace/rename': return workspaceApi.rename(request as WorkspaceRenameRequest)
+        case 'workspace/relocate': return workspaceApi.relocate(request as WorkspaceRelocateRequest)
         case 'workspace/delete': return workspaceApi.delete(request as WorkspaceDeleteRequest)
         case 'workspace/insertBefore': return workspaceApi.insertBefore(request as WorkspaceInsertBeforeRequest)
         case 'workspace/insertSessionBefore': return workspaceApi.insertSessionBefore(

@@ -382,6 +382,15 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('rename') rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue>
 
 /**
+ * Point one Workspace at another existing directory after the project folder moved.
+ * Accounted Sessions keep membership when their recorded cwd is missing; the
+ * working-directory service recovers those Sessions to the new path on the next turn.
+ * @param request - Workspace identity and new directory path.
+ * @returns the updated Workspace projection.
+ */
+@Remote('relocate') relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue>
+
+/**
  * Remove one Workspace registration while retaining files and Sessions.
  * @param request - Workspace identity to remove.
  * @returns deletion confirmation.
@@ -594,6 +603,25 @@ list(): Workspace[]
  * @returns `true` when a record was deleted, `false` when it was unknown.
  */
 delete(id: WorkspaceId): Promise<boolean>
+
+/**
+ * Move one Workspace's stored directory to another existing path. Rejects
+ * when the id is unknown, the path is not an existing directory, or another
+ * Workspace already owns the canonical path. Session membership follows
+ * {@link Workspace.relocate}.
+ * @param id - Workspace registration to rewrite.
+ * @param path - Existing directory in a fully qualified path spelling.
+ * @returns the relocated Workspace.
+ */
+relocate(id: WorkspaceId, path: string): Promise<Workspace>
+
+/**
+ * Find the Workspace that accounts a Session, if any. Membership uses the
+ * same filtered {@link Workspace.sessionIds} view as grouping surfaces.
+ * @param sessionId - Session to look up.
+ * @returns the owning Workspace, or `undefined` when unaccounted.
+ */
+workspaceForSession(sessionId: SessionId): Workspace | undefined
 
 /**
  * Move one workspace within the durable display order, DOM-insertBefore-like.

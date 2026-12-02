@@ -121,6 +121,24 @@ describe('Session working directories', () => {
     await expect(f.ctx.workingDirectory.set(agent, f.root)).resolves.toBe(f.root)
   })
 
+  it('recovers a missing origin to the Session Workspace path after relocate', async () => {
+    await using f = await fixture()
+    const origin = join(f.root, 'original')
+    const relocated = join(f.root, 'relocated')
+    await mkdir(origin)
+    await mkdir(relocated)
+    const agent = await f.harness.create(brandString<SessionId>('workspace-recover'), {}, { cwd: origin })
+    f.ctx.provide('workspaceRegistry', {
+      workspaceForSession: (id: SessionId) => id === agent.session.header.id ? { path: relocated } : undefined,
+    } as never)
+    await rm(origin, { recursive: true })
+    f.harness.claim(agent, 'next-step', 1)
+    await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(relocated)
+    expect(f.harness.claim(agent, 'next-step', 1)).toEqual([expect.objectContaining({
+      content: [{ type: 'text', text: `The working directory ${JSON.stringify(origin)} is unavailable. The working directory is now ${JSON.stringify(relocated)}.` }],
+    })])
+  })
+
   it('rejects files, empty paths, and cancelled changes without changing state', async () => {
     await using f = await fixture()
     await writeFile(join(f.root, 'file'), '')

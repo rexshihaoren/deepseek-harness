@@ -69,6 +69,19 @@ export interface WorkspaceEntityHost {
    * @param path - Canonical existing directory from the immutable header cwd.
    */
   rememberSessionPath(id: SessionId, path: string): void
+
+  /**
+   * Reject when another Workspace already stores `path`.
+   * @param id - Workspace that wants to own the path.
+   * @param path - Canonical directory under consideration.
+   */
+  assertPathAvailable(id: WorkspaceId, path: string): void
+
+  /**
+   * Re-read one Session header into the membership index before a path rewrite.
+   * @param id - Accounted Session to refresh.
+   */
+  refreshSessionIndex(id: SessionId): Promise<void>
 }
 
 /** Chain-slot abort sentinel thrown by the update fn when the record needs no change; only `mutate` observes it. */
@@ -120,10 +133,21 @@ export class WorkspaceEntity implements Workspace {
     await this.mutate(record => ({ ...record, title }))
   }
 
+  async relocate(path: string): Promise<void> {
+    const canonical = await realpathNormalize(path)
+    if (!(await stat(canonical)).isDirectory()) {
+      throw new Error(`cannot relocate workspace '${this.id}' to '${canonical}': path is not a directory`)
+    }
+    this.host.assertPathAvailable(this.id, canonical)
+    // Refresh before rewriting path so a just-removed origin becomes a
+    // missing-directory candidate instead of a stale exact-path match.
+    await Promise.all(this.record.sessionIds.map(id => this.host.refreshSessionIndex(id)))
+    await this.mutate(record => record.path === canonical ? record : { ...record, path: canonical })
+  }
+
   async attachSession(sessionId: SessionId): Promise<void> {
     // Validation is skipped when the settled snapshot already accounts the
-    // id: the cwd fact was checked when it first attached and both inputs
-    // (stored header cwd, workspace path) are immutable. Membership itself is
+    // id: the cwd fact was checked when it first attached. Membership itself is
     // decided on the write chain inside `mutate`, never on this snapshot.
     if (!this.record.sessionIds.includes(sessionId)) {
       const header = await this.host.readSessionHeader(sessionId)

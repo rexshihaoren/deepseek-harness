@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.3-alpha.3/workspace-relocate/guide.md
+/:
+  en: 36a1ff06a302cd82
+  zh: d8c6de4c1e398c9a
+/workspace-relocate-and-working-directory-recovery:
+  en: b020ac19e5ccc0bf
+  zh: 277d1a297859b87f
+/workspace-relocate-and-working-directory-recovery/change:
+  en: ca6c55c648b37e41
+  zh: 8284fb97d5a35e20
+/workspace-relocate-and-working-directory-recovery/migration:
+  en: 1accbc0af2893c52
+  zh: 8854e1c891b94e05

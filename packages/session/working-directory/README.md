@@ -82,7 +82,7 @@ Directory transitions append context without replacing the stable system-prompt 
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Stored directory changes** — a Session stored by an earlier release resumes in its original project, even when it had entered a worktree or its model had changed directory. `enter_worktree` or another Host move returns it to the worktree.
-- **Missing original project** — when the current directory and the original project are both unavailable, prompt assembly rejects every model turn, including chat-only turns. The service does not choose or recreate a repository. Restore the original directory, or use SDK `setWorkingDirectory` (`set_working_directory` in Python) or `ctx.workingDirectory.set` to select an existing absolute directory before retrying. Existing shells retain their process-local directories.
+- **Missing original project** — when the current directory and the original project are both unavailable, prompt assembly rejects every model turn unless the optional Workspace registry accounts the Session and its relocated directory exists; `ensure` then recovers to that Workspace path and queues the usual notice. Otherwise restore the original directory, relocate the Workspace, or use SDK `setWorkingDirectory` (`set_working_directory` in Python) or `ctx.workingDirectory.set` to select an existing absolute directory before retrying. Existing shells retain their process-local directories.
 
 <a id="dev-note"></a>
 ### Dev Note

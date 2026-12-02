@@ -78,6 +78,13 @@ export interface WorkspaceRenameRequest {
   readonly title: string
 }
 
+/** Workspace directory relocation. */
+export interface WorkspaceRelocateRequest {
+  readonly workspaceId: WorkspaceId
+  /** Existing absolute directory that should become the Workspace path. */
+  readonly path: string
+}
+
 /** Workspace mutation returning the complete changed row. */
 export interface WorkspaceValue {
   readonly workspace: WorkspaceView

@@ -13,6 +13,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-workspace'
 import { WorkingDirectoryError } from './error.ts'
 
 export type * from './types.ts'
@@ -158,12 +159,16 @@ export class WorkingDirectoryService extends Service {
 
   /**
    * Validate the current directory and restore the original project when it disappeared.
+   * When both are missing, recover to the Session's Workspace directory when the optional
+   * workspace registry accounts the Session and that directory exists (for example after
+   * a Host workspace relocate).
    * @param agent - live or unpublished Agent owning the Session.
    * @param signal - cancellation for filesystem inspection.
    * @returns the existing directory; recovery is committed before fulfillment. A notice failure is
    * warned without reverting the committed state.
-   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also
-   *   unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.
+   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project,
+   *   Workspace directory, and current directory are all unavailable or the service is disposed,
+   *   or the rejection of a `working-directory/access` listener.
    */
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
@@ -179,12 +184,22 @@ export class WorkingDirectoryService extends Service {
         return current
       }
       const original = agent.session.header.cwd ?? this.defaultDirectory
-      const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(
+      const unavailable = (): WorkingDirectoryError => new WorkingDirectoryError(
         `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
         'WORKING_DIRECTORY_UNAVAILABLE',
-      ))
-      this.commit(agent, restored, true, control)
-      return restored
+      )
+      try {
+        const restored = await this.directory(original, original, control, unavailable)
+        this.commit(agent, restored, true, control)
+        return restored
+      } catch (error) {
+        if (!(error instanceof WorkingDirectoryError) || error.code !== 'WORKING_DIRECTORY_UNAVAILABLE') throw error
+        const workspacePath = this.workspaceRecoveryPath(agent.session)
+        if (workspacePath === undefined || workspacePath === original) throw error
+        const restored = await this.directory(workspacePath, workspacePath, control, unavailable)
+        this.commit(agent, restored, true, control)
+        return restored
+      }
     }))
   }
 
@@ -212,6 +227,15 @@ export class WorkingDirectoryService extends Service {
 
   private contextText(session: Session): string {
     return `Current working directory: ${JSON.stringify(this.get(session))}.`
+  }
+
+  /**
+   * Optional Workspace registry recovery path for a Session whose origin is gone.
+   * @param session - Session whose Workspace membership is consulted.
+   * @returns the owning Workspace directory when the registry is mounted and accounts the Session.
+   */
+  private workspaceRecoveryPath(session: Session): string | undefined {
+    return this.ctx.get('workspaceRegistry')?.workspaceForSession(session.header.id)?.path
   }
 
   private async directory(
