@@ -9,7 +9,7 @@ English | [中文](guide.zh.md)
 
 ## Change
 
-Hosts and Remote clients can point an existing Workspace at another absolute directory through `workspace/relocate` (`ctx.workspaceRegistry.relocate`, Client `workspaces.relocate`). Title-only `rename` is unchanged. When a Session's current and original directories are both missing, `ctx.workingDirectory.ensure` recovers to that Session's Workspace path when the optional Workspace registry accounts the Session and the directory exists.
+Hosts and Remote clients can point an existing Workspace at another absolute directory through `workspace/relocate` (`ctx.workspaceRegistry.relocate`, Client `workspaces.relocate`). Title-only `rename` is unchanged. Relocating preserves prior canonical paths in `previousPaths`, so accounted Sessions keep membership even if the old directory still exists or reappears later; target collisions fail with `workspace/path-conflict` (`WorkspacePathConflictError`). When a Session's current and original directories are both missing, `ctx.workingDirectory.ensure` and read-only `ctx.workingDirectory.resolveDirectory` (used by cold skill catalogs and workspace file scopes) recover through the `working-directory/recover` waterfall, defaulting to the Session's current Workspace path when the optional Workspace registry accounts it. Forking a Session inside a relocated Workspace seeds the child's header `cwd` with the Workspace's current path so attachment succeeds.
 
 ## Migration
 

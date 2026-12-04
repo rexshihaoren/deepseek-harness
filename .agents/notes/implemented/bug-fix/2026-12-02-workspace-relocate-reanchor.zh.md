@@ -10,12 +10,13 @@ Status: implemented
 
 ## Decision
 
-**Workspace 路径改写是一等 Host 操作，且 `ensure` 经它恢复。**
+**Workspace 路径改写是串行化的注册表操作，活态与冷态目录读取均经其恢复。**
 
-- `Workspace.relocate` / `WorkspaceRegistry.relocate` 将仍存在的目录规范化，拒绝与其他 Workspace 路径冲突，刷新已计入 Session 的索引使刚消失的原点保留为缺目录成员，然后持久化新路径。
-- Workspace Controller 暴露 Remote `relocate`；Client `workspaces.relocate` 与之对应。
-- 当当前目录与原点都不存在时，`WorkingDirectoryService.ensure` 查阅可选的 `workspaceRegistry.workspaceForSession`，若该 Workspace 路径存在则恢复到该路径，并提交常规的 `workspace-root/change` 与恢复通知。
-- header cwd 仍标识原始项目；由其派生的存储项目键不变。
+- `WorkspaceRegistry.relocate(id, path)` 在注册表串行操作队列内运行，规范化现存目录，对未知 id 抛出 `WorkspaceNotFoundError`、对路径冲突抛出 `WorkspacePathConflictError`，刷新已计入 Session 的索引，并将被替换的规范路径记录到 `previousPaths`，使已计入 Session 即使旧目录仍在磁盘上或重启后重建仍维持归属。`Workspace` 接口本身不暴露未串行化的 `relocate` 方法。
+- Workspace Controller 暴露 Remote `workspace/relocate`，将错误类型化映射为 `workspace/not-found`、`workspace/path-conflict` 与 `workspace/invalid-path`；Client `workspaces.relocate` 与之对应。
+- 当当前目录与原点都不存在时，`WorkingDirectoryService.ensure` 与只读的 `WorkingDirectoryService.resolveDirectory` 经由 `working-directory/recover` 瀑布查找候选路径（当可选 `workspaceRegistry` 计入该 Session 时默认回退到该 Workspace 的当前路径）并采用首个现存目录；`ensure` 提交 `workspace-root/change` 与恢复通知，而冷态读取面（`SessionSkillCatalog.list` 与 `WorkspaceFiles.scopeOf`）在不改写日志、不激活 Agent 的前提下直接解析。
+- `SessionController.fork` 使用所属 Workspace 的当前 `path` 初始化子会话 `header.cwd`，使已搬迁 Workspace 内的 Fork 能够正常挂接。
+- 既有 Session 的 header `cwd` 仍标识原始项目；由其派生的存储项目键不变。
 
 ## Alternatives considered
 
@@ -29,4 +30,4 @@ Status: implemented
 
 ## Consequences
 
-Host 得知新路径后可一次 relocate；被计入的 Session 在下一次 `ensure` 即可恢复，无需改写 header cwd。原点缺失期间创建的 fork 在 cwd 可解析前仍无法 attach；UI 搬迁入口与 Continue 播种仍是后续工作。损坏的单帧 zstd Session 日志仍是独立的可诊断性缺口。
+Host 得知新路径后可一次 relocate；已计入 Session 在复制后搬迁、旧目录重建及重启后仍保留归属，冷态技能目录与工作区文件视图立即跟随新根路径，活态轮次在下一次 `ensure` 恢复而不改写 header `cwd`，Fork 也能顺利挂接到搬迁后的 Workspace。UI 搬迁入口仍是独立后续工作。损坏的单帧 zstd Session 日志仍是独立的可诊断性缺口。

@@ -35,7 +35,7 @@ kind: "package-reference"
 
 读取 `workingDirectory` 投影的 Client 程序从 `@deepseek-ai/dsh-working-directory/types` 导入其类型声明，该入口不加载运行时代码。
 
-目录验证与发布通过 `working-directory/access` 委派，使正在删除某目录的所有者可以阻塞进入该目录的 `ensure` 与 `set`，直到其操作结束。监听器只为请求路径或当前路径上的操作等待，等待时遵守请求的 `signal`，其余情况立即调用 `next()`；拒绝会使本次访问失败并保持记录的目录不变，不做回退。已有子进程保留各自的目录。
+目录验证与发布通过 `working-directory/access` 委派，使正在删除某目录的所有者可以阻塞进入该目录的 `ensure` 与 `set`，直到其操作结束。监听器只为请求路径或当前路径上的操作等待，等待时遵守请求的 `signal`，其余情况立即调用 `next()`；拒绝会使本次访问失败并保持记录的目录不变，不做回退。当当前目录与原始项目均不可用时，`working-directory/recover` 收集有序的候选回退路径（若可选的 Workspace 注册表仍计入该 Session，则默认回退到该 Workspace 的当前路径）；`resolveDirectory` 以只读方式执行同一探测与恢复链而不改写 Session 日志。已有子进程保留各自的目录。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -82,7 +82,7 @@ Session 投影拥有当前目录，并通过 Session observation 暴露它，因
 <a id="known-limitations-and-deferred-work"></a>
 
 - **已存储的目录变更** — 早期版本存储的 Session 在原始项目中恢复，即使它进入过工作树或模型切换过目录。`enter_worktree` 或其他 Host 移动可以让它回到工作树。
-- **原始项目缺失** — 当前目录与原始项目均不可用时，除非可选的 Workspace 注册表仍计入该 Session 且其搬迁后的目录存在（此时 `ensure` 会恢复到该 Workspace 路径并排入常规通知），提示词组装会拒绝每个模型轮次，包括纯聊天轮次。否则请先恢复原始目录、搬迁 Workspace，或通过 SDK 的 `setWorkingDirectory`（Python 中为 `set_working_directory`）或 `ctx.workingDirectory.set` 选择现有的绝对目录，再重试。已有 shell 保留各自进程的目录。
+- **原始项目缺失** — 当前目录与原始项目均不可用时，除非 `working-directory/recover` 监听器或可选的 Workspace 注册表提供现存的候选回退目录（例如搬迁后的 Workspace 路径，此时 `ensure` 会恢复到首个现存候选目录并排入常规通知），提示词组装会拒绝每个模型轮次，包括纯聊天轮次。否则请先恢复原始目录、搬迁 Workspace，或通过 SDK 的 `setWorkingDirectory`（Python 中为 `set_working_directory`）或 `ctx.workingDirectory.set` 选择现有的绝对目录，再重试。已有 shell 保留各自进程的目录。
 
 <a id="dev-note"></a>
 ### 开发备注

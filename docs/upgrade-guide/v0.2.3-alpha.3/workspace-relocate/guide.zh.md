@@ -9,7 +9,7 @@ description: "Workspace Remote 新增 relocate；working-directory 的 ensure �
 
 ## 变更
 
-Host 与 Remote 客户端可通过 `workspace/relocate`（`ctx.workspaceRegistry.relocate`、Client `workspaces.relocate`）将已有 Workspace 指向另一个绝对目录。仅改标题的 `rename` 不变。当 Session 的当前目录与原始项目目录都不存在时，若可选的 Workspace 注册表仍将该 Session 计入且目录存在，`ctx.workingDirectory.ensure` 会恢复到该 Workspace 路径。
+Host 与 Remote 客户端可通过 `workspace/relocate`（`ctx.workspaceRegistry.relocate`、Client `workspaces.relocate`）将已有 Workspace 指向另一个绝对目录。仅改标题的 `rename` 不变。搬迁会在 `previousPaths` 中保留历史规范路径，使已计入 Session 在旧目录仍存在或之后重建时仍维持归属；目标路径已被其他 Workspace 占用时以 `workspace/path-conflict`（`WorkspacePathConflictError`）拒绝。当 Session 的当前目录与原始项目目录均不可用时，`ctx.workingDirectory.ensure` 以及只读的 `ctx.workingDirectory.resolveDirectory`（供冷态技能目录与工作区文件视图使用）经由 `working-directory/recover` 瀑布恢复，默认回退到可选 Workspace 注册表中该 Session 的当前 Workspace 路径。在已搬迁的 Workspace 中 Fork Session 时，子会话的 header `cwd` 会写入 Workspace 的当前路径，确保挂接成功。
 
 ## 迁移
 

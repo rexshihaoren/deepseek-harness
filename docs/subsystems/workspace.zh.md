@@ -36,8 +36,9 @@ interface Workspace {
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
-   * time (trailing slashes, `..`, and symlinks all resolved). Never rewritten
-   * afterwards, even when the directory disappears (see {@link status}).
+   * or the last `WorkspaceRegistry.relocate`. Trailing slashes, `..`, and
+   * symlinks are resolved. A missing directory does not rewrite the path by
+   * itself (see {@link status}); only registry relocation changes it.
    */
   readonly path: string
 
@@ -55,11 +56,13 @@ interface Workspace {
    * prepended at attach, explicit reordering goes through
    * `insertSessionBefore`, and activity never reorders. The durable candidate
    * account is filtered synchronously: missing headers, invalid cwd values,
-   * and canonical cwd mismatches are never returned. A fully qualified cwd
-   * whose realpath or directory stat fails with ENOENT preserves an existing
-   * candidate, including a dangling symlink; other filesystem failures do not.
-   * A subsequent mutation prunes filtered candidates, not missing-directory
-   * candidates. This does not admit new sessions or recreate directories.
+   * and canonical cwd mismatches against both the current path and any prior
+   * relocated paths are never returned. A fully qualified cwd whose realpath
+   * or directory stat fails with ENOENT preserves an existing candidate,
+   * including a dangling symlink; other filesystem failures do not. A
+   * subsequent mutation prunes filtered candidates, not missing-directory or
+   * prior-path candidates. This does not admit new sessions or recreate
+   * directories.
    */
   readonly sessionIds: readonly SessionId[]
 
@@ -383,8 +386,8 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 
 /**
  * Point one Workspace at another existing directory after the project folder moved.
- * Accounted Sessions keep membership when their recorded cwd is missing; the
- * working-directory service recovers those Sessions to the new path on the next turn.
+ * Accounted Sessions retain membership across relocations, and the working-directory
+ * service recovers missing directories to the relocated path via `working-directory/recover`.
  * @param request - Workspace identity and new directory path.
  * @returns the updated Workspace projection.
  */
@@ -606,22 +609,17 @@ delete(id: WorkspaceId): Promise<boolean>
 
 /**
  * Move one Workspace's stored directory to another existing path. Rejects
- * when the id is unknown, the path is not an existing directory, or another
- * Workspace already owns the canonical path. Session membership follows
- * {@link Workspace.relocate}.
+ * with {@link WorkspaceNotFoundError} when the id is unknown,
+ * {@link WorkspacePathConflictError} when another Workspace already owns
+ * the canonical path, or a filesystem error when the path is not an existing
+ * directory. The prior canonical path is retained on the record so already
+ * accounted Sessions keep membership even if the old directory still exists
+ * or reappears later.
  * @param id - Workspace registration to rewrite.
  * @param path - Existing directory in a fully qualified path spelling.
  * @returns the relocated Workspace.
  */
 relocate(id: WorkspaceId, path: string): Promise<Workspace>
-
-/**
- * Find the Workspace that accounts a Session, if any. Membership uses the
- * same filtered {@link Workspace.sessionIds} view as grouping surfaces.
- * @param sessionId - Session to look up.
- * @returns the owning Workspace, or `undefined` when unaccounted.
- */
-workspaceForSession(sessionId: SessionId): Workspace | undefined
 
 /**
  * Move one workspace within the durable display order, DOM-insertBefore-like.

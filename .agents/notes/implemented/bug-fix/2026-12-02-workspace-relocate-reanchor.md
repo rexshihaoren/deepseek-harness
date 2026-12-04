@@ -10,12 +10,13 @@ Moving a Workspace directory on disk (Finder rename, `mv`, or an agent-approved 
 
 ## Decision
 
-**Workspace path rewrite is a first-class Host operation, and `ensure` recovers through it.**
+**Workspace path rewrite is a serialized registry operation, and both live and cold directory reads recover through it.**
 
-- `Workspace.relocate` / `WorkspaceRegistry.relocate` canonicalize an existing directory, refuse collisions with another Workspace path, refresh accounted Session indexes so a just-removed origin stays a missing-directory member, then persist the new path.
-- The Workspace Controller exposes Remote `relocate`; Client `workspaces.relocate` mirrors it.
-- When current and origin directories are both missing, `WorkingDirectoryService.ensure` consults the optional `workspaceRegistry.workspaceForSession` and recovers to that Workspace path when it exists, committing the usual `workspace-root/change` and recovery notice.
-- Header cwd remains the original project identity; storage project keys derived from it are unchanged.
+- `WorkspaceRegistry.relocate(id, path)` runs inside the registry's serialized operation queue, canonicalizes an existing directory, rejects unknown ids with `WorkspaceNotFoundError` and collisions with `WorkspacePathConflictError`, refreshes accounted Session indexes, and records displaced canonical paths in `previousPaths` so accounted Sessions keep membership even if the old directory still exists or reappears after restart. `Workspace` itself does not expose an unsynchronized `relocate` method.
+- The Workspace Controller exposes Remote `workspace/relocate` with typed `workspace/not-found`, `workspace/path-conflict`, and `workspace/invalid-path` error mapping; Client `workspaces.relocate` mirrors it.
+- When current and origin directories are both missing, `WorkingDirectoryService.ensure` and read-only `WorkingDirectoryService.resolveDirectory` consult the `working-directory/recover` waterfall (defaulting to the Session's current Workspace path when the optional `workspaceRegistry` accounts the Session) and adopt the first existing directory; `ensure` commits `workspace-root/change` and a recovery notice, while cold surfaces (`SessionSkillCatalog.list` and `WorkspaceFiles.scopeOf`) resolve without mutating the log or activating an Agent.
+- `SessionController.fork` seeds a forked child's `header.cwd` with the owning Workspace's current `path` so forking a Session inside a relocated Workspace attaches cleanly.
+- Header `cwd` on existing Sessions remains the original project identity; storage project keys derived from it are unchanged.
 
 ## Alternatives considered
 
@@ -29,4 +30,4 @@ Moving a Workspace directory on disk (Finder rename, `mv`, or an agent-approved 
 
 ## Consequences
 
-A Host that learns the new path can relocate once; accounted Sessions resume on the next `ensure` without rewriting header cwd. Forks created while the origin was missing still fail attach until their cwd resolves; UI relocate affordances and Continue seeding remain follow-ups. Corrupt single-frame zstd Session logs stay a separate diagnosability gap.
+A Host that learns the new path can relocate once; accounted Sessions keep membership across copy-then-relocate, directory reappearance, and restarts, cold skill catalogs and file views follow the relocated root immediately, live turns recover on the next `ensure` without rewriting header `cwd`, and forks attach cleanly to the relocated Workspace. UI relocate affordances remain a separate follow-up. Corrupt single-frame zstd Session logs stay a separate diagnosability gap.

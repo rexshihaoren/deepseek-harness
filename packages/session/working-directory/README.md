@@ -35,7 +35,7 @@ Mount alongside `fs`, `sessionProjections`, and `systemPrompt`. `defaultDirector
 
 Client programs that read the `workingDirectory` projection import its type declarations from `@deepseek-ai/dsh-working-directory/types`, which loads no runtime code.
 
-Directory validation and publication delegate through `working-directory/access`, so the owner of a directory being removed can hold `ensure` and `set` into that directory until its operation settles. A listener waits only for an operation on the requested or current path, honours the request's `signal` while waiting, and otherwise calls `next()` at once; a rejection fails that access and leaves the recorded directory unchanged, with no fallback. Existing subprocesses keep their own directories.
+Directory validation and publication delegate through `working-directory/access`, so the owner of a directory being removed can hold `ensure` and `set` into that directory until its operation settles. A listener waits only for an operation on the requested or current path, honours the request's `signal` while waiting, and otherwise calls `next()` at once; a rejection fails that access and leaves the recorded directory unchanged, with no fallback. When both the current directory and original project are unavailable, `working-directory/recover` gathers ordered fallback candidates (defaulting to the Session's current Workspace path when the optional Workspace registry accounts it); `resolveDirectory` runs the same probe and recovery chain without mutating the Session log for read-only inspection. Existing subprocesses keep their own directories.
 
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
@@ -82,7 +82,7 @@ Directory transitions append context without replacing the stable system-prompt 
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Stored directory changes** — a Session stored by an earlier release resumes in its original project, even when it had entered a worktree or its model had changed directory. `enter_worktree` or another Host move returns it to the worktree.
-- **Missing original project** — when the current directory and the original project are both unavailable, prompt assembly rejects every model turn unless the optional Workspace registry accounts the Session and its relocated directory exists; `ensure` then recovers to that Workspace path and queues the usual notice. Otherwise restore the original directory, relocate the Workspace, or use SDK `setWorkingDirectory` (`set_working_directory` in Python) or `ctx.workingDirectory.set` to select an existing absolute directory before retrying. Existing shells retain their process-local directories.
+- **Missing original project** — when the current directory and the original project are both unavailable, prompt assembly rejects every model turn unless a `working-directory/recover` listener or the optional Workspace registry supplies an existing fallback directory (such as a relocated Workspace path); `ensure` then recovers to the first existing candidate and queues the usual notice. Otherwise restore the original directory, relocate the Workspace, or use SDK `setWorkingDirectory` (`set_working_directory` in Python) or `ctx.workingDirectory.set` to select an existing absolute directory before retrying. Existing shells retain their process-local directories.
 
 <a id="dev-note"></a>
 ### Dev Note

@@ -6,7 +6,7 @@ Session 的当前目录由 [`dsh-working-directory`](../../packages/session/work
 
 ## 目录选择
 
-`ctx.workingDirectory.get(session)` 读取日志中的值。`ensure(agent)` 验证它，并在目录消失时恢复原始项目。当两者都不存在，且可选的 Workspace 注册表仍将该 Session 计入某个仍存在的目录（包括 Host 搬迁 Workspace 之后）时，`ensure` 会恢复到该 Workspace 路径。`set(agent, path)` 验证并记录由 Host 操作选定的移动，例如创建工作树、forge 面板或 SDK 请求；模型没有可以移动目录的工具。header 没有目录的 Session 使用配置的运行时回退目录；回退目录不可用时返回错误。
+`ctx.workingDirectory.get(session)` 读取日志中的值。`ensure(agent)` 验证它，并在目录消失时恢复原始项目。当两者都不存在时，`ensure` 通过 `working-directory/recover` 向监听器请求候选回退路径（若可选的 Workspace 注册表仍计入该 Session，则默认回退到该 Workspace 的当前路径），并采用第一个现存目录。`resolveDirectory(header, recorded, signal)` 以只读方式执行同一探测与恢复链而不改写 Session 日志，因此技能目录与工作区文件视图等冷态读取面在下一轮开始前即可跟随搬迁后的 Workspace。`set(agent, path)` 验证并记录由 Host 操作选定的移动，例如创建工作树、forge 面板或 SDK 请求；模型没有可以移动目录的工具。header 没有目录的 Session 使用配置的运行时回退目录；回退目录不可用时返回错误。
 
 `get` 是读取 Session 目录的唯一接口：相对路径从它解析，跟随 Session 检出的一切也以它为工作区根。服务记录的每次变更都是 `workspace-root/change`。写于模型还能移动目录时期的日志含有 `working-directory/change` 事件，现在没有写入方。服务忽略它们：这样的 Session 在原始项目中恢复，或在最近一条 `workspace-root/change` 的目录中恢复，下一次请求的上下文会报告该目录。
 
@@ -44,18 +44,30 @@ get(session: Session): string
 
 /**
  * Validate the current directory and restore the original project when it disappeared.
- * When both are missing, recover to the Session's Workspace directory when the optional
- * workspace registry accounts the Session and that directory exists (for example after
- * a Host workspace relocate).
+ * When both are missing, ask `working-directory/recover` listeners for fallback
+ * candidates (for example a relocated Workspace path) and adopt the first existing
+ * directory.
  * @param agent - live or unpublished Agent owning the Session.
  * @param signal - cancellation for filesystem inspection.
  * @returns the existing directory; recovery is committed before fulfillment. A notice failure is
  * warned without reverting the committed state.
- * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project,
- *   Workspace directory, and current directory are all unavailable or the service is disposed,
- *   or the rejection of a `working-directory/access` listener.
+ * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the current directory,
+ *   original project, and every recovery candidate are unavailable or the service is disposed,
+ *   or the rejection of a `working-directory/access` or `working-directory/recover` listener.
  */
 ensure(agent: Agent, signal?: AbortSignal): Promise<string>
+
+/**
+ * Resolve an existing directory for read-only inspection without mutating the
+ * Session log: checks `recorded` (or `header.cwd`), then `header.cwd`, then
+ * `working-directory/recover` candidates, and returns the first existing
+ * directory. When no candidate exists, returns the unresolved fallback spelling.
+ * @param header - immutable Session header.
+ * @param recorded - last projected working directory, when known.
+ * @param signal - cancellation for filesystem inspection.
+ * @returns existing directory, or `recorded ?? header.cwd ?? this.defaultDirectory` when none exists.
+ */
+async resolveDirectory( header: SessionHeader, recorded?: string | null, signal?: AbortSignal, ): Promise<string>
 
 /**
  * Move one Session's directory to `path`. Existing processes keep their directories. Callers are
@@ -73,7 +85,7 @@ ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>
 ```
 
-Types: [Agent](core.zh.md) · [Session](session.zh.md)
+Types: [Agent](core.zh.md) · [Session](session.zh.md) · [SessionHeader](persistence.zh.md)
 
 Source: [`packages/session/working-directory/src/index.ts`](../../packages/session/working-directory/src/index.ts)
 
@@ -102,6 +114,33 @@ Coordinate directory validation and publication with a resource operation on the
 ```
 
 Types: [Agent](core.zh.md)
+
+Source: [`packages/session/working-directory/src/index.ts`](../../packages/session/working-directory/src/index.ts)
+
+<a id="working-directoryrecover--waterfall"></a>
+
+#### `working-directory/recover` — waterfall
+
+Supply fallback directory candidates when a Session's current and original directories are both unavailable (for example after a Host workspace relocate). A listener prepends its absolute candidate paths to the result of `next()`; the service's innermost callback returns the Session's current Workspace path when the optional Workspace registry accounts the Session, or an empty list otherwise. The service validates candidates in order and adopts the first existing directory. A rejection fails recovery without mutating state.
+
+```ts cordis-catalog
+/**
+ * Supply fallback directory candidates when a Session's current and original
+ * directories are both unavailable (for example after a Host workspace
+ * relocate). A listener prepends its absolute candidate paths to the result
+ * of `next()`; the service's innermost callback returns the Session's current
+ * Workspace path when the optional Workspace registry accounts the Session,
+ * or an empty list otherwise. The service validates candidates in order and
+ * adopts the first existing directory. A rejection fails recovery without
+ * mutating state.
+ * @param request - Session identity, immutable header, unavailable current directory, and cancellation.
+ * @param next - delegate to the remaining recovery providers.
+ * @mode waterfall
+ */
+'working-directory/recover'( request: { sessionId: SessionId; header: SessionHeader; current: string; signal: AbortSignal }, next: () => Promise<readonly string[]>, ): Promise<readonly string[]>
+```
+
+Types: [SessionHeader](persistence.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/session/working-directory/src/index.ts`](../../packages/session/working-directory/src/index.ts)
 <!-- END GENERATED cordis-surface -->
