@@ -68,7 +68,9 @@ export interface WorkspaceFileScope {
   /**
    * Session workspace root: for a live Session the root the sandbox policy
    * bounds it by; for a stored one its directory in the projection cache, else
-   * its header directory, else the deployment fallback.
+   * its header directory, else the deployment fallback. When `workingDirectory`
+   * is mounted and the recorded path is missing, read-only directory recovery
+   * (`workingDirectory.resolveDirectory`) supplies the relocated root.
    */
   readonly workspaceRoot: string
 }
@@ -76,21 +78,34 @@ export interface WorkspaceFileScope {
 /**
  * Resolve the workspace root a Session's file views and directory listings
  * use, without loading its event body or activating an Agent.
- * @param ctx - Host context carrying the Session store and the sandbox policy, and optionally persistence
- *   and the projection cache.
+ * @param ctx - Host context carrying the Session store and the sandbox policy, and optionally persistence,
+ *   the projection cache, and working-directory recovery.
  * @param sessionId - Session identity received on the wire.
- * @param signal - cancellation for the persistence read of a stored Session.
+ * @param signal - cancellation for the persistence read or directory probe.
  * @returns the scope, or undefined when no live or stored Session has that identity.
  */
 async function workspaceFileScopeOf(
   ctx: Context, sessionId: SessionId, signal?: AbortSignal,
 ): Promise<WorkspaceFileScope | undefined> {
+  const workingDirectory = ctx.get('workingDirectory')
   const live = ctx.get('sessions')?.get(sessionId)
-  if (live !== undefined) return { sessionId, workspaceRoot: ctx.sandboxPolicy.resolve({ session: live }).workspaceRoot }
+  if (live !== undefined) {
+    const resolved = ctx.sandboxPolicy.resolve({ session: live }).workspaceRoot
+    const workspaceRoot = workingDirectory === undefined
+      ? resolved
+      : await workingDirectory.resolveDirectory(live.header, resolved, signal)
+    return { sessionId, workspaceRoot }
+  }
   const stored = await ctx.get('sessionPersistence')?.stat(sessionId, signal === undefined ? undefined : { signal })
   if (stored === undefined) return undefined
   const cached = ctx.get('sessionProjectionCache')?.cachedSnapshot(stored.header, ['workingDirectory'])?.values.workingDirectory
-  return { sessionId, workspaceRoot: cached ?? stored.header.cwd ?? ctx.sandboxPolicy.workspaceRoot }
+  const recorded = cached ?? stored.header.cwd
+  const workspaceRoot = recorded === undefined
+    ? ctx.sandboxPolicy.workspaceRoot
+    : workingDirectory === undefined
+      ? recorded
+      : await workingDirectory.resolveDirectory(stored.header, recorded, signal)
+  return { sessionId, workspaceRoot }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {

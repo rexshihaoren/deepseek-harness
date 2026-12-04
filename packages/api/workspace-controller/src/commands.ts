@@ -8,7 +8,9 @@ import {
   WorkspaceActiveSessionError,
   WorkspaceArchivedSessionPinError,
   WorkspaceMoveInvalidError,
+  WorkspaceNotFoundError,
   WorkspaceOrderInvalidError,
+  WorkspacePathConflictError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -99,30 +101,25 @@ export class WorkspaceCommands {
    */
   relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue> {
     return this.enqueue(async () => {
-      this.requireWorkspace(request.workspaceId)
       try {
-        const workspace = await this.ctx.workspaceRegistry.relocate(
-          brandString<WorkspaceId>(request.workspaceId),
-          request.path,
-        )
+        const workspace = await this.ctx.workspaceRegistry.relocate(request.workspaceId, request.path)
         return { workspace: workspaceView(workspace) }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
-        const message = errorMessage(error)
-        if (message.includes('already owns that path')) {
+        if (error instanceof WorkspaceNotFoundError) {
+          throw workspaceNotFound(request.workspaceId)
+        }
+        if (error instanceof WorkspacePathConflictError) {
           throw new RemoteError(
-            'workspace/invalid-path',
-            `cannot relocate Workspace "${request.workspaceId}" to "${request.path}": ${message}`,
-            { path: request.path },
+            'workspace/path-conflict',
+            error.message,
+            { path: error.path, ownerWorkspaceId: error.ownerId },
             { cause: error },
           )
         }
-        if (message.includes('unknown workspace')) {
-          throw workspaceNotFound(request.workspaceId)
-        }
         throw new RemoteError(
           'workspace/invalid-path',
-          `cannot relocate Workspace "${request.workspaceId}" to "${request.path}": ${message}`,
+          `cannot relocate Workspace "${request.workspaceId}" to "${request.path}": ${errorMessage(error)}`,
           { path: request.path },
           { cause: error },
         )

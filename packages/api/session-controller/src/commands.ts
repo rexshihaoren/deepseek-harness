@@ -293,6 +293,7 @@ export class SessionCommandController {
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    const forkCwd = workspace?.path ?? source.header.cwd
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
       await this.ctx.agents.create({
@@ -301,7 +302,7 @@ export class SessionCommandController {
         parentSource: { sessionId: request.sessionId, endSeq },
         inheritedEventCount: SessionLogOffset(boundary + 1),
         meta: {
-          ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
+          ...(forkCwd === undefined ? {} : { cwd: forkCwd }),
           isSeeded: true,
           // A side conversation records its source so the source can list its side conversations.
           ...(request.origin === 'side' ? { origin: request.origin, parentSession: request.sessionId } : {}),

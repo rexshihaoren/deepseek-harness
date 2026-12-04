@@ -1,6 +1,9 @@
 /** Session Controller fork boundaries, lineage, and inherited model routing. */
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -13,9 +16,12 @@ import SessionStore, { TOOL_OUTCOME_UNKNOWN, SESSION_FORMAT_VERSION, SessionLogO
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import WorkspaceRegistry, { type Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   createSessionTestRemote, installSessionReadTestServices, testSessionPersistence,
 } from './test-remote.ts'
@@ -773,5 +779,67 @@ describe('sessions.fork', () => {
     expect(child.model.current()).toEqual({
       provider: 'inherited-provider', model: 'inherited-model', reasoningEffort: 'high',
     })
+  })
+
+  it('forks a Session in a relocated Workspace with the relocated path and attaches the child', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-fork-relocate-'))
+    const storeRoot = join(root, 'store')
+    const oldDir = join(root, 'old')
+    const newDir = join(root, 'new')
+    await mkdir(storeRoot, { recursive: true })
+    await mkdir(oldDir, { recursive: true })
+    await mkdir(newDir, { recursive: true })
+    const canonicalNew = await realpath(newDir)
+
+    const ctx = new Context()
+    onTestFinished(async () => {
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    })
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt, { personaPrefix: '' })
+    await ctx.plugin(AgentRegistry)
+    await installSessionReadTestServices(ctx)
+    ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: () => Promise.resolve([]) }) as never)
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: storeRoot })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    await ctx.plugin(WorkspaceRegistry)
+    ctx.agents.setFactory({
+      createAgent: async (ownerCtx: Context, options: CreateAgentOptions): Promise<AgentHandle> => {
+        const session = ctx.sessions.create(options.sessionId, {
+          ...options.seed === undefined ? {} : { seed: [...options.seed] },
+          ...options.meta === undefined ? {} : { meta: options.meta },
+          ...options.inheritedEventCount === undefined
+            ? {}
+            : { inheritedEventCount: options.inheritedEventCount },
+        })
+        const agent = { id: session.id, session, status: 'idle', ctx: ownerCtx } as Agent
+        await options.setup?.(ownerCtx, agent)
+        await ctx.agents.register(agent)
+        return { agent, dispose: () => Promise.resolve() }
+      },
+      resume: () => Promise.reject(new Error('unexpected resume')),
+    })
+
+    const workspace = await ctx.workspaceRegistry.create(oldDir)
+    const source = ctx.sessions.create(sid('relocated-source'), { meta: { cwd: oldDir } })
+    source.append('turn/start', { turn: 1 })
+    source.append('user/message', message('hello'), { surfaceOp: 'append' })
+    source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await ctx.agents.register({ id: source.id, session: source, status: 'idle', ctx } as Agent)
+    await workspace.attachSession(source.id)
+
+    await rm(oldDir, { recursive: true })
+    await ctx.workspaceRegistry.relocate(workspace.id, newDir)
+
+    const response = await (await remote(ctx)).fork(request({ sessionId: source.id }))
+    expect(response.ok ? undefined : response.error).toBeUndefined()
+    if (!response.ok) return
+    const child = ctx.sessions.get(response.value.sessionId)
+    expect(child?.header.cwd).toBe(canonicalNew)
+    expect(workspace.sessionIds).toContain(response.value.sessionId)
+    expect(workspace.sessionIds).toContain(source.id)
   })
 })

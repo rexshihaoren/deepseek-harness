@@ -366,6 +366,7 @@ describe('WorkspaceController', () => {
     await expect(controller.initializeDefault(new AbortController().signal)).resolves.toMatchObject({ workspaceId: 'default' })
     await expect(controller.create({ path: '/work/created' })).resolves.toMatchObject({ workspaceId: 'created' })
     await expect(controller.rename(wid('one'), 'renamed')).resolves.toMatchObject({ title: 'renamed' })
+    await expect(controller.relocate(wid('one'), '/work/moved')).resolves.toMatchObject({ path: '/work/moved' })
     await expect(controller.insertBefore(wid('one'))).resolves.toBeUndefined()
     await expect(controller.insertSessionBefore(wid('one'), sid('session'))).resolves.toMatchObject({
       sessionIds: ['session'],
@@ -378,6 +379,7 @@ describe('WorkspaceController', () => {
     // Each command crosses the wire as one positional request object.
     expect(mock.log.requests('workspace/create')).toEqual([{ path: '/work/created' }])
     expect(mock.log.requests('workspace/rename')).toEqual([{ workspaceId: 'one', title: 'renamed' }])
+    expect(mock.log.requests('workspace/relocate')).toEqual([{ workspaceId: 'one', path: '/work/moved' }])
     expect(mock.log.requests('workspace/insertBefore')).toEqual([{ workspaceId: 'one' }])
     expect(mock.log.requests('workspace/insertSessionBefore')).toEqual([{ workspaceId: 'one', sessionId: 'session' }])
     await expect(controller.archiveSession(sid('session'), { stopActivity: true })).resolves.toBeUndefined()
@@ -404,6 +406,11 @@ describe('WorkspaceController', () => {
 
     mock.remote.workspace.rename.mockResolvedValueOnce(err(missingWorkspace))
     await expect(controller.rename(wid('missing'), 'name')).rejects.toThrow('workspace rename failed: workspace/not-found: gone')
+    mock.remote.workspace.relocate.mockResolvedValueOnce(err(
+      new RemoteError('workspace/path-conflict', 'occupied', { path: '/work/other', ownerWorkspaceId: wid('other') }),
+    ))
+    await expect(controller.relocate(wid('one'), '/work/other'))
+      .rejects.toThrow('workspace relocate failed: workspace/path-conflict: occupied')
     mock.remote.workspace.delete.mockResolvedValueOnce(err(missingWorkspace))
     await expect(controller.delete(wid('missing'))).rejects.toThrow('workspace delete failed: workspace/not-found: gone')
     mock.remote.workspace.insertBefore.mockResolvedValueOnce(err(missingWorkspace))

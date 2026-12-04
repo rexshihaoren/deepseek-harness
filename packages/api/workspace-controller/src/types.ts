@@ -33,6 +33,11 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** The requested directory cannot back a Workspace. */
     'workspace/invalid-path': { readonly path: string }
+    /** Another Workspace already owns the requested directory. */
+    'workspace/path-conflict': {
+      readonly path: string
+      readonly ownerWorkspaceId: WorkspaceId
+    }
     /** Another Workspace already uses the requested name. */
     'workspace/name-conflict': { readonly name: string }
     /**

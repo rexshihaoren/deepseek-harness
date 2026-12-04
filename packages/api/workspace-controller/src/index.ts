@@ -124,8 +124,8 @@ export class WorkspaceController extends TypertRemoteService {
 
   /**
    * Point one Workspace at another existing directory after the project folder moved.
-   * Accounted Sessions keep membership when their recorded cwd is missing; the
-   * working-directory service recovers those Sessions to the new path on the next turn.
+   * Accounted Sessions retain membership across relocations, and the working-directory
+   * service recovers missing directories to the relocated path via `working-directory/recover`.
    * @param request - Workspace identity and new directory path.
    * @returns the updated Workspace projection.
    */

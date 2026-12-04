@@ -338,6 +338,19 @@ describe('ClientWorkspaceModel', () => {
     await expect(model.rename(wid('one'), 'ignored')).resolves.toMatchObject({ ok: false })
     expect(model.getSnapshot().items[0]?.title).toBe('one')
 
+    remote.onRelocate = () => Promise.resolve(workspaceError(
+      new RemoteError('workspace/path-conflict', 'occupied', { path: '/w/two', ownerWorkspaceId: wid('two') }),
+    ))
+    await expect(model.relocate(wid('one'), '/w/two')).resolves.toMatchObject({ ok: false })
+    expect(model.getSnapshot().items[0]?.path).toBe('/w/one')
+
+    remote.onRelocate = request => Promise.resolve(remoteOk({
+      workspace: { ...workspace('one', [sid('first'), sid('second')], '2026-02-01T00:00:00.000Z'), path: request.path },
+    }))
+    await expect(model.relocate(wid('one'), '/w/moved')).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().items[0]?.path).toBe('/w/moved')
+    expect(remote.calls).toContainEqual({ method: 'relocate', request: { workspaceId: 'one', path: '/w/moved' } })
+
     remote.onDelete = () => Promise.resolve(workspaceError(new RemoteError('workspace/not-found', 'gone', { workspaceId: wid('one') })))
     await expect(model.delete(wid('one'))).resolves.toMatchObject({ ok: false })
     expect(model.getSnapshot().items).toHaveLength(1)

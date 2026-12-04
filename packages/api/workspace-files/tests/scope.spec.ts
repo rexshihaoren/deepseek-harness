@@ -125,4 +125,63 @@ describe('Workspace Files Session scope lookup', () => {
       await typert.dispose()
     }
   })
+
+  it('recovers live and stored scopes through workingDirectory.resolveDirectory when mounted', async () => {
+    const liveId = brandString<SessionId>('live-moved')
+    const coldId = brandString<SessionId>('cold-moved')
+    const fallbackId = brandString<SessionId>('cold-no-cwd')
+    const oldLive = resolve('moved-live-old')
+    const newLive = resolve('moved-live-new')
+    const oldCold = resolve('moved-cold-old')
+    const newCold = resolve('moved-cold-new')
+    const fallbackRoot = resolve('fallback-workspace')
+    const stat = vi.fn(async (id: SessionId) => {
+      if (id === coldId) return { header: header(coldId, oldCold) }
+      if (id === fallbackId) return { header: header(fallbackId) }
+      return undefined
+    })
+    const resolveDirectory = vi.fn(async (meta: SessionHeader, recorded?: string | null) => {
+      if (meta.id === liveId && recorded === oldLive) return newLive
+      if (meta.id === coldId && recorded === oldCold) return newCold
+      return recorded ?? fallbackRoot
+    })
+    const ctx = new Context()
+    ctx.provide('fs', {} as never)
+    ctx.provide('sandboxPolicy', {
+      workspaceRoot: fallbackRoot,
+      resolve: ({ session }: { session: { header: SessionHeader } }) => ({
+        mode: 'workspace-write',
+        workspaceRoot: session.header.cwd ?? fallbackRoot,
+      }),
+    } as never)
+    ctx.provide('sessionPersistence', { stat } as never)
+    ctx.provide('workingDirectory', { resolveDirectory } as never)
+    const sessions = await ctx.plugin(SessionStore)
+    const typert = await ctx.plugin(TypertRegistry)
+    const workspaceFiles = await ctx.plugin(WorkspaceFiles, CAPS)
+    try {
+      const live = ctx.sessions.create(liveId, { meta: { cwd: oldLive, origin: 'subagent' } })
+      const signal = new AbortController().signal
+      await expect(ctx.workspaceFiles.scopeOf(liveId, signal)).resolves.toEqual({
+        sessionId: liveId,
+        workspaceRoot: newLive,
+      })
+      expect(resolveDirectory).toHaveBeenCalledWith(live.header, oldLive, signal)
+
+      await expect(ctx.workspaceFiles.scopeOf(coldId, signal)).resolves.toEqual({
+        sessionId: coldId,
+        workspaceRoot: newCold,
+      })
+      expect(resolveDirectory).toHaveBeenCalledWith(expect.objectContaining({ id: coldId }), oldCold, signal)
+
+      await expect(ctx.workspaceFiles.scopeOf(fallbackId, signal)).resolves.toEqual({
+        sessionId: fallbackId,
+        workspaceRoot: fallbackRoot,
+      })
+    } finally {
+      await workspaceFiles.dispose()
+      await sessions.dispose()
+      await typert.dispose()
+    }
+  })
 })
