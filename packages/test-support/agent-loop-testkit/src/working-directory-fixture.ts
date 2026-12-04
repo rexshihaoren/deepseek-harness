@@ -1,7 +1,7 @@
 /** Directory collaborator for consumer-only tests with structural Agent stubs. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader } from '@deepseek-ai/dsh-session'
 
 /**
  * Supply fixed directory values without filesystem checks or durable changes.
@@ -14,5 +14,7 @@ export function provideWorkingDirectoryFixture(ctx: Context, defaultDirectory = 
     defaultDirectory,
     get,
     ensure: (agent: Agent): Promise<string> => Promise.resolve(get(agent.session)),
+    resolveDirectory: (header: SessionHeader, recorded?: string | null): Promise<string> =>
+      Promise.resolve(recorded ?? header.cwd ?? defaultDirectory),
   })
 }

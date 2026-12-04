@@ -121,16 +121,18 @@ describe('Session working directories', () => {
     await expect(f.ctx.workingDirectory.set(agent, f.root)).resolves.toBe(f.root)
   })
 
-  it('recovers a missing origin to the Session Workspace path after relocate', async () => {
+  it('recovers a missing origin through working-directory/recover listeners and skips unusable candidates', async () => {
     await using f = await fixture()
     const origin = join(f.root, 'original')
+    const missing = join(f.root, 'still-missing')
     const relocated = join(f.root, 'relocated')
     await mkdir(origin)
     await mkdir(relocated)
     const agent = await f.harness.create(brandString<SessionId>('workspace-recover'), {}, { cwd: origin })
-    f.ctx.provide('workspaceRegistry', {
-      workspaceForSession: (id: SessionId) => id === agent.session.header.id ? { path: relocated } : undefined,
-    } as never)
+    f.ctx.on('working-directory/recover', async (request, next) => {
+      const rest = await next()
+      return request.sessionId === agent.session.id ? ['', origin, missing, relocated, ...rest] : rest
+    })
     await rm(origin, { recursive: true })
     f.harness.claim(agent, 'next-step', 1)
     await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(relocated)
@@ -139,25 +141,104 @@ describe('Session working directories', () => {
     })])
   })
 
-  it('does not swallow non-unavailable failures while probing the origin during ensure', async () => {
+  it('propagates recovery listener and filesystem faults during ensure', async () => {
     await using f = await fixture()
     const origin = join(f.root, 'original')
     await mkdir(origin)
-    const agent = await f.harness.create(brandString<SessionId>('ensure-abort'), {}, { cwd: origin })
+    const agent = await f.harness.create(brandString<SessionId>('ensure-fault'), {}, { cwd: origin })
     await rm(origin, { recursive: true })
+    const dispose = f.ctx.on('working-directory/recover', async () => {
+      throw new TypeError('recovery provider failed')
+    })
+    await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toThrow('recovery provider failed')
+    dispose()
     const resolve = f.ctx.fs.resolve.bind(f.ctx.fs)
-    let originResolves = 0
-    vi.spyOn(f.ctx.fs, 'resolve').mockImplementation(async (path, options) => {
-      if (path === origin) {
-        originResolves += 1
-        // First resolve inspects the missing current directory; the recovery
-        // probe must surface unexpected faults instead of treating them as
-        // WORKING_DIRECTORY_UNAVAILABLE.
-        if (originResolves > 1) throw new TypeError('simulated resolve fault')
-      }
-      return resolve(path, options)
+    vi.spyOn(f.ctx.fs, 'resolve').mockImplementationOnce(async () => {
+      throw new TypeError('simulated resolve fault')
     })
     await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toThrow('simulated resolve fault')
+    expect(resolve).toBeTypeOf('function')
+  })
+
+  it('resolves read-only directories through recorded, origin, recovery, and fallback paths without mutating the log', async () => {
+    await using f = await fixture()
+    const origin = join(f.root, 'origin-cold')
+    const temporary = join(f.root, 'temp-cold')
+    const relocated = join(f.root, 'relocated-cold')
+    await mkdir(origin)
+    await mkdir(temporary)
+    await mkdir(relocated)
+    const session = f.ctx.sessions.create(brandString<SessionId>('cold-resolve'), { meta: { cwd: origin } })
+
+    await expect(f.ctx.workingDirectory.resolveDirectory(session.header, temporary)).resolves.toBe(temporary)
+    await rm(temporary, { recursive: true })
+    await expect(f.ctx.workingDirectory.resolveDirectory(session.header, temporary)).resolves.toBe(origin)
+
+    await rm(origin, { recursive: true })
+    const controller = new AbortController()
+    await expect(f.ctx.workingDirectory.resolveDirectory(session.header, temporary, controller.signal)).resolves.toBe(temporary)
+    await expect(f.ctx.workingDirectory.resolveDirectory(session.header, undefined)).resolves.toBe(origin)
+
+    const dispose = f.ctx.on('working-directory/recover', async (request, next) => {
+      const rest = await next()
+      return request.sessionId === session.id ? [relocated, ...rest] : rest
+    })
+    await expect(f.ctx.workingDirectory.resolveDirectory(session.header, null)).resolves.toBe(relocated)
+    await expect(f.ctx.workingDirectory.resolveDirectory(session.header, temporary)).resolves.toBe(relocated)
+    dispose()
+
+    const withoutOrigin = f.ctx.sessions.create(brandString<SessionId>('cold-no-origin'))
+    const fallback = f.ctx.workingDirectory.defaultDirectory
+    await expect(f.ctx.workingDirectory.resolveDirectory(withoutOrigin.header)).resolves.toBe(fallback)
+    await expect(f.ctx.workingDirectory.resolveDirectory(withoutOrigin.header, temporary)).resolves.toBe(fallback)
+    expect(session.snapshotEvents()).toEqual([])
+  })
+
+  it('falls through to recovery when both a moved current directory and the original project disappeared', async () => {
+    await using f = await fixture()
+    const origin = join(f.root, 'origin-both-missing')
+    const moved = join(f.root, 'moved-both-missing')
+    const relocated = join(f.root, 'relocated-both-missing')
+    await mkdir(origin)
+    await mkdir(moved)
+    await mkdir(relocated)
+    const agent = await f.harness.create(brandString<SessionId>('both-missing'), {}, { cwd: origin })
+    await f.ctx.workingDirectory.set(agent, moved)
+    await rm(moved, { recursive: true })
+    await rm(origin, { recursive: true })
+    f.ctx.on('working-directory/recover', async (request, next) => {
+      const rest = await next()
+      return request.sessionId === agent.session.id ? [relocated, ...rest] : rest
+    })
+    await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(relocated)
+  })
+
+  it('falls back to the optional workspace registry when no listener overrides recovery', async () => {
+    await using f = await fixture()
+    const origin = join(f.root, 'origin-ws-fallback')
+    const relocated = join(f.root, 'relocated-ws-fallback')
+    const custom = join(f.root, 'custom-ws-override')
+    await mkdir(origin)
+    await mkdir(relocated)
+    await mkdir(custom)
+    const owned = await f.harness.create(brandString<SessionId>('ws-owned'), {}, { cwd: origin })
+    const stray = await f.harness.create(brandString<SessionId>('ws-stray'), {}, { cwd: origin })
+    f.ctx.provide('workspaceRegistry', {
+      list: () => [{ path: relocated, sessionIds: [owned.session.id] }],
+    } as never)
+    await rm(origin, { recursive: true })
+
+    await expect(f.ctx.workingDirectory.ensure(stray)).rejects.toMatchObject({ code: 'WORKING_DIRECTORY_UNAVAILABLE' })
+    await expect(f.ctx.workingDirectory.resolveDirectory(owned.session.header, origin)).resolves.toBe(relocated)
+
+    // A working-directory/recover listener takes precedence over the default workspace fallback.
+    const dispose = f.ctx.on('working-directory/recover', async (request, next) => {
+      const rest = await next()
+      return request.sessionId === owned.session.id ? [custom, ...rest] : rest
+    })
+    await expect(f.ctx.workingDirectory.resolveDirectory(owned.session.header, origin)).resolves.toBe(custom)
+    dispose()
+    await expect(f.ctx.workingDirectory.ensure(owned)).resolves.toBe(relocated)
   })
 
   it('rejects files, empty paths, and cancelled changes without changing state', async () => {

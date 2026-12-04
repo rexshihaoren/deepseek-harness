@@ -10,7 +10,7 @@ import { z as zod } from 'zod'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-workspace'
@@ -35,6 +35,23 @@ declare module '@deepseek-ai/cordis' {
       request: { agent: Agent; path: string | null; signal: AbortSignal },
       next: () => Promise<string>,
     ): Promise<string>
+    /**
+     * Supply fallback directory candidates when a Session's current and original
+     * directories are both unavailable (for example after a Host workspace
+     * relocate). A listener prepends its absolute candidate paths to the result
+     * of `next()`; the service's innermost callback returns the Session's current
+     * Workspace path when the optional Workspace registry accounts the Session,
+     * or an empty list otherwise. The service validates candidates in order and
+     * adopts the first existing directory. A rejection fails recovery without
+     * mutating state.
+     * @param request - Session identity, immutable header, unavailable current directory, and cancellation.
+     * @param next - delegate to the remaining recovery providers.
+     * @mode waterfall
+     */
+    'working-directory/recover'(
+      request: { sessionId: SessionId; header: SessionHeader; current: string; signal: AbortSignal },
+      next: () => Promise<readonly string[]>,
+    ): Promise<readonly string[]>
   }
   interface Context {
     workingDirectory: WorkingDirectoryService
@@ -159,48 +176,75 @@ export class WorkingDirectoryService extends Service {
 
   /**
    * Validate the current directory and restore the original project when it disappeared.
-   * When both are missing, recover to the Session's Workspace directory when the optional
-   * workspace registry accounts the Session and that directory exists (for example after
-   * a Host workspace relocate).
+   * When both are missing, ask `working-directory/recover` listeners for fallback
+   * candidates (for example a relocated Workspace path) and adopt the first existing
+   * directory.
    * @param agent - live or unpublished Agent owning the Session.
    * @param signal - cancellation for filesystem inspection.
    * @returns the existing directory; recovery is committed before fulfillment. A notice failure is
    * warned without reverting the committed state.
-   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project,
-   *   Workspace directory, and current directory are all unavailable or the service is disposed,
-   *   or the rejection of a `working-directory/access` listener.
+   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the current directory,
+   *   original project, and every recovery candidate are unavailable or the service is disposed,
+   *   or the rejection of a `working-directory/access` or `working-directory/recover` listener.
    */
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
       const current = this.get(agent.session)
-      const target = await this.ctx.fs.resolve(current, { signal: control })
-      const info = await this.ctx.fs.stat(target, control)
-      control.throwIfAborted()
+      const existing = await this.probeDirectory(current, control)
       agent.ctx.fiber.assertActive()
-      if (info?.type === 'directory') {
+      if (existing !== undefined) {
         if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
           agent.session.append('workspace-root/change', { cwd: current })
         }
         return current
       }
       const original = agent.session.header.cwd ?? this.defaultDirectory
-      const unavailable = (): WorkingDirectoryError => new WorkingDirectoryError(
+      if (original !== current) {
+        const restored = await this.probeDirectory(original, control)
+        if (restored !== undefined) {
+          this.commit(agent, restored, true, control)
+          return restored
+        }
+      }
+      const recovered = await this.findRecoveredDirectory(agent.session.header, current, original, control)
+      if (recovered !== undefined) {
+        this.commit(agent, recovered, true, control)
+        return recovered
+      }
+      throw new WorkingDirectoryError(
         `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
         'WORKING_DIRECTORY_UNAVAILABLE',
       )
-      try {
-        const restored = await this.directory(original, original, control, unavailable)
-        this.commit(agent, restored, true, control)
-        return restored
-      } catch (error) {
-        if (!(error instanceof WorkingDirectoryError) || error.code !== 'WORKING_DIRECTORY_UNAVAILABLE') throw error
-        const workspacePath = this.workspaceRecoveryPath(agent.session)
-        if (workspacePath === undefined || workspacePath === original) throw error
-        const restored = await this.directory(workspacePath, workspacePath, control, unavailable)
-        this.commit(agent, restored, true, control)
-        return restored
-      }
     }))
+  }
+
+  /**
+   * Resolve an existing directory for read-only inspection without mutating the
+   * Session log: checks `recorded` (or `header.cwd`), then `header.cwd`, then
+   * `working-directory/recover` candidates, and returns the first existing
+   * directory. When no candidate exists, returns the unresolved fallback spelling.
+   * @param header - immutable Session header.
+   * @param recorded - last projected working directory, when known.
+   * @param signal - cancellation for filesystem inspection.
+   * @returns existing directory, or `recorded ?? header.cwd ?? this.defaultDirectory` when none exists.
+   */
+  async resolveDirectory(
+    header: SessionHeader,
+    recorded?: string | null,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const control = signal === undefined
+      ? this.lifecycle.signal
+      : AbortSignal.any([this.lifecycle.signal, signal])
+    control.throwIfAborted()
+    const current = recorded ?? header.cwd ?? this.defaultDirectory
+    if (await this.probeDirectory(current, control) !== undefined) return current
+    const original = header.cwd ?? this.defaultDirectory
+    if (original !== current) {
+      const restored = await this.probeDirectory(original, control)
+      if (restored !== undefined) return restored
+    }
+    return await this.findRecoveredDirectory(header, current, original, control) ?? current
   }
 
   /**
@@ -229,29 +273,45 @@ export class WorkingDirectoryService extends Service {
     return `Current working directory: ${JSON.stringify(this.get(session))}.`
   }
 
-  /**
-   * Optional Workspace registry recovery path for a Session whose origin is gone.
-   * @param session - Session whose Workspace membership is consulted.
-   * @returns the owning Workspace directory when the registry is mounted and accounts the Session.
-   */
-  private workspaceRecoveryPath(session: Session): string | undefined {
-    return this.ctx.get('workspaceRegistry')?.workspaceForSession(session.header.id)?.path
-  }
-
-  private async directory(
-    path: string,
-    cwd: string,
-    signal: AbortSignal,
-    missing = (): WorkingDirectoryError => new WorkingDirectoryError(
-      `working-directory: directory does not exist: ${JSON.stringify(path)}`,
-      'WORKING_DIRECTORY_NOT_FOUND',
-    ),
-  ): Promise<string> {
+  private async probeDirectory(path: string, signal: AbortSignal, cwd = path): Promise<string | undefined> {
     const target = await this.ctx.fs.resolve(path, { cwd, signal })
     const info = await this.ctx.fs.stat(target, signal)
     signal.throwIfAborted()
-    if (info?.type !== 'directory') throw missing()
-    return this.ctx.fs.processPath(target)
+    return info?.type === 'directory' ? this.ctx.fs.processPath(target) : undefined
+  }
+
+  private async findRecoveredDirectory(
+    header: SessionHeader,
+    current: string,
+    original: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    const candidates = await this.ctx.waterfall(
+      'working-directory/recover',
+      { sessionId: header.id, header, current, signal },
+      () => {
+        const workspace = this.ctx.get('workspaceRegistry')?.list()
+          .find(candidate => candidate.sessionIds.includes(header.id))
+        return Promise.resolve(workspace === undefined ? [] : [workspace.path])
+      },
+    )
+    const seen = new Set<string>([current, original])
+    for (const candidate of candidates) {
+      if (candidate.length === 0 || seen.has(candidate)) continue
+      seen.add(candidate)
+      const resolved = await this.probeDirectory(candidate, signal)
+      if (resolved !== undefined) return resolved
+    }
+    return undefined
+  }
+
+  private async directory(path: string, cwd: string, signal: AbortSignal): Promise<string> {
+    const resolved = await this.probeDirectory(path, signal, cwd)
+    if (resolved !== undefined) return resolved
+    throw new WorkingDirectoryError(
+      `working-directory: directory does not exist: ${JSON.stringify(path)}`,
+      'WORKING_DIRECTORY_NOT_FOUND',
+    )
   }
 
   private commit(agent: Agent, directory: string, recovered: boolean, signal: AbortSignal): void {
