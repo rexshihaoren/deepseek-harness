@@ -40,13 +40,14 @@ export interface WorkspaceEntityHost {
   table(): KvTable<WorkspaceId, WorkspaceRecord>
 
   /**
-   * Validate an already-accounted session, preserving ownership when its fully
-   * qualified cwd cannot resolve because a path component is missing.
+   * Validate an already-accounted session against the workspace's current path
+   * or prior relocated paths, preserving ownership when its fully qualified
+   * cwd cannot resolve because a path component is missing.
    * @param id - Session already present in this workspace's candidate account.
-   * @param path - Workspace's stored canonical directory.
+   * @param record - Workspace record providing the current and prior canonical paths.
    * @returns whether the candidate remains a member.
    */
-  candidateMatches(id: SessionId, path: string): boolean
+  candidateMatches(id: SessionId, record: Pick<WorkspaceRecord, 'path' | 'previousPaths'>): boolean
 
   /**
    * Read one stored session header for attach validation.
@@ -69,13 +70,6 @@ export interface WorkspaceEntityHost {
    * @param path - Canonical existing directory from the immutable header cwd.
    */
   rememberSessionPath(id: SessionId, path: string): void
-
-  /**
-   * Reject when another Workspace already stores `path`.
-   * @param id - Workspace that wants to own the path.
-   * @param path - Canonical directory under consideration.
-   */
-  assertPathAvailable(id: WorkspaceId, path: string): void
 
   /**
    * Re-read one Session header into the membership index before a path rewrite.
@@ -121,7 +115,7 @@ export class WorkspaceEntity implements Workspace {
   }
 
   get sessionIds(): readonly SessionId[] {
-    return this.record.sessionIds.filter(id => this.host.candidateMatches(id, this.record.path))
+    return this.record.sessionIds.filter(id => this.host.candidateMatches(id, this.record))
   }
 
   /** Reads the registry's startup and attach-time header index without persistence I/O. */
@@ -133,16 +127,25 @@ export class WorkspaceEntity implements Workspace {
     await this.mutate(record => ({ ...record, title }))
   }
 
-  async relocate(path: string): Promise<void> {
-    const canonical = await realpathNormalize(path)
-    if (!(await stat(canonical)).isDirectory()) {
-      throw new Error(`cannot relocate workspace '${this.id}' to '${canonical}': path is not a directory`)
-    }
-    this.host.assertPathAvailable(this.id, canonical)
+  /**
+   * Rewrite this entity's canonical path after the registry serialized
+   * validation and conflict checks; preserves prior canonical paths so
+   * accounted sessions keep membership even if the origin still exists or
+   * reappears later.
+   * @param canonical - validated canonical target directory.
+   */
+  async relocate(canonical: string): Promise<void> {
     // Refresh before rewriting path so a just-removed origin becomes a
     // missing-directory candidate instead of a stale exact-path match.
     await Promise.all(this.record.sessionIds.map(id => this.host.refreshSessionIndex(id)))
-    await this.mutate(record => record.path === canonical ? record : { ...record, path: canonical })
+    await this.mutate((record) => {
+      if (record.path === canonical) return record
+      const previousPaths = [
+        ...(record.previousPaths ?? []).filter(entry => entry !== canonical),
+        record.path,
+      ]
+      return { ...record, path: canonical, previousPaths }
+    })
   }
 
   async attachSession(sessionId: SessionId): Promise<void> {
@@ -243,7 +246,7 @@ export class WorkspaceEntity implements Workspace {
       next = await this.host.table().update(this.id, (current) => {
         const changed = fn(current)
         const sessionIds = changed.sessionIds.filter(
-          id => this.host.candidateMatches(id, changed.path),
+          id => this.host.candidateMatches(id, changed),
         )
         if (changed === current && sessionIds.length === current.sessionIds.length) {
           throw unchangedSentinel

@@ -19,7 +19,9 @@ import WorkspaceRegistry, {
   type WorkspaceId,
   type workspaceDomainState,
   WorkspaceMoveInvalidError,
+  WorkspaceNotFoundError,
   WorkspaceOrderInvalidError,
+  WorkspacePathConflictError,
 } from '../src/index.ts'
 import type { WorkspaceDomainState, WorkspaceRecord } from '../src/index.ts'
 import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath } from '../src/paths.ts'
@@ -788,10 +790,12 @@ describe('workspace relocate', () => {
     expect(brandWorkspaceId('relocate-brand')).toBe('relocate-brand')
   })
 
-  it('rewrites the stored path, keeps missing-directory members, and rejects path conflicts', async () => {
+  it('rewrites the stored path, keeps missing-directory members, and rejects conflicts with typed errors', async () => {
     const oldDir = await makeDir('relocate-old')
     const newDir = await makeDir('relocate-new')
     const otherDir = await makeDir('relocate-other')
+    const canonicalOld = await realpath(oldDir)
+    const canonicalNew = await realpath(newDir)
     const { ctx, registry, pool } = await harness({ sessions: [header('kept', oldDir)] })
     onTestFinished(() => ctx.fiber.dispose())
     const workspace = await registry.create(oldDir)
@@ -800,24 +804,98 @@ describe('workspace relocate', () => {
     await rm(oldDir, { recursive: true })
 
     await expect(registry.relocate(workspace.id, join(base, 'relocate-missing'))).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(registry.relocate(workspace.id, other.path)).rejects.toThrow(/already owns that path/)
-    await expect(registry.relocate(brandString<WorkspaceId>('missing'), newDir)).rejects.toThrow(/unknown workspace/)
+    await expect(registry.relocate(workspace.id, other.path)).rejects.toBeInstanceOf(WorkspacePathConflictError)
+    await expect(registry.relocate(workspace.id, other.path)).rejects.toMatchObject({
+      workspaceId: workspace.id,
+      path: other.path,
+      ownerId: other.id,
+    })
+    await expect(registry.relocate(brandString<WorkspaceId>('missing'), newDir)).rejects.toBeInstanceOf(WorkspaceNotFoundError)
     const notDir = join(base, 'relocate-file')
     await writeFile(notDir, 'not a directory')
     await expect(registry.relocate(workspace.id, notDir)).rejects.toThrow(/path is not a directory/)
-    expect(registry.workspaceForSession(brandString<SessionId>('unowned'))).toBeUndefined()
 
     const relocated = await registry.relocate(workspace.id, newDir)
-    expect(relocated.path).toBe(await realpath(newDir))
+    expect(relocated.path).toBe(canonicalNew)
     expect(relocated.sessionIds).toEqual(['kept'])
-    expect(registry.workspaceForSession(brandString<SessionId>('kept'))?.id).toBe(workspace.id)
-    expect(storedRecord(pool, workspace.id).path).toBe(await realpath(newDir))
+    expect(storedRecord(pool, workspace.id).path).toBe(canonicalNew)
+    expect(storedRecord(pool, workspace.id).previousPaths).toEqual([canonicalOld])
     expect(other.path).toBe(await realpath(otherDir))
 
     // Idempotent relocate keeps the same record when the path is unchanged.
     const again = await registry.relocate(workspace.id, newDir)
-    expect(again.path).toBe(await realpath(newDir))
-    expect(storedRecord(pool, workspace.id).path).toBe(await realpath(newDir))
+    expect(again.path).toBe(canonicalNew)
+    expect(storedRecord(pool, workspace.id).previousPaths).toEqual([canonicalOld])
+  })
+
+  it('preserves accounted sessions when the old directory still exists, reappears after restart, or relocates multiple times', async () => {
+    const dirA = await makeDir('relocate-keep-a')
+    const dirB = await makeDir('relocate-keep-b')
+    const dirC = await makeDir('relocate-keep-c')
+    const unrelatedDir = await makeDir('relocate-unrelated')
+    const canonicalA = await realpath(dirA)
+    const canonicalB = await realpath(dirB)
+    const canonicalC = await realpath(dirC)
+    const sessions = [header('from-a', dirA), header('from-b', dirB), header('unrelated', unrelatedDir)]
+    const initial = await harness()
+    onTestFinished(() => initial.ctx.fiber.dispose())
+    initial.setSessions(sessions)
+    const workspace = await initial.registry.create(dirA)
+    await workspace.attachSession(brandString<SessionId>('from-a'))
+
+    // Relocate while dirA still exists on disk (copy-then-relocate): from-a stays accounted.
+    await initial.registry.relocate(workspace.id, dirB)
+    expect(workspace.sessionIds).toEqual(['from-a'])
+    expect(storedRecord(initial.pool, workspace.id).sessionIds).toEqual(['from-a'])
+
+    // Attach a new session at dirB, relocate to dirC, then relocate back to dirA.
+    await workspace.attachSession(brandString<SessionId>('from-b'))
+    await initial.registry.relocate(workspace.id, dirC)
+    expect(workspace.sessionIds).toEqual(['from-b', 'from-a'])
+    expect(storedRecord(initial.pool, workspace.id).previousPaths).toEqual([canonicalA, canonicalB])
+
+    await initial.registry.relocate(workspace.id, dirA)
+    expect(workspace.sessionIds).toEqual(['from-b', 'from-a'])
+    expect(storedRecord(initial.pool, workspace.id).previousPaths).toEqual([canonicalB, canonicalC])
+
+    // Relocate to dirC again, remove dirA, recreate dirA, and restart: from-a stays accounted without warnings.
+    await initial.registry.relocate(workspace.id, dirC)
+    await initial.ctx.fiber.dispose()
+    await rm(dirA, { recursive: true })
+    await mkdir(dirA)
+
+    // Seed an unrelated session into the stored record to verify previousPaths still filters true mismatches.
+    const raw = storedRecord(initial.pool, workspace.id)
+    const seededPool = storedPool(
+      [[workspace.id, { ...raw, sessionIds: [...raw.sessionIds, brandString<SessionId>('unrelated')] }]],
+      storedState(initial.pool),
+    )
+    const restarted = await harness({ pool: seededPool, sessions })
+    onTestFinished(() => restarted.ctx.fiber.dispose())
+    const restored = restarted.registry.get(workspace.id)!
+    expect(restored.sessionIds).toEqual(['from-b', 'from-a'])
+    // Another workspace created at the vacated dirA does not disturb restored ownership.
+    const separate = await restarted.registry.create(dirA)
+    expect(separate.id).not.toBe(restored.id)
+    expect(restored.sessionIds).toEqual(['from-b', 'from-a'])
+  })
+
+  it('serializes concurrent relocates targeting the same directory', async () => {
+    const dirA = await makeDir('relocate-race-a')
+    const dirB = await makeDir('relocate-race-b')
+    const target = await makeDir('relocate-race-target')
+    const { ctx, registry } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const first = await registry.create(dirA)
+    const second = await registry.create(dirB)
+
+    const outcomes = await Promise.allSettled([
+      registry.relocate(first.id, target),
+      registry.relocate(second.id, target),
+    ])
+    expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1)
+    const rejected = outcomes.find(outcome => outcome.status === 'rejected')
+    expect(rejected?.reason).toBeInstanceOf(WorkspacePathConflictError)
   })
 
   it('refreshes live and unreadable session indexes before rewriting the path', async () => {

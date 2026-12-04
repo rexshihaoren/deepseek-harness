@@ -94,6 +94,34 @@ export class WorkspaceOrderInvalidError extends Error {
   }
 }
 
+/** A registry operation named a workspace id absent from the registry. */
+export class WorkspaceNotFoundError extends Error {
+  /**
+   * @param workspaceId - Unknown workspace id.
+   */
+  constructor(readonly workspaceId: WorkspaceId) {
+    super(`cannot relocate unknown workspace '${workspaceId}'`)
+    this.name = 'WorkspaceNotFoundError'
+  }
+}
+
+/** A relocate request targeted a canonical path already owned by another workspace. */
+export class WorkspacePathConflictError extends Error {
+  /**
+   * @param workspaceId - Workspace being relocated.
+   * @param path - Canonical directory already owned elsewhere.
+   * @param ownerId - Existing workspace owning that path.
+   */
+  constructor(
+    readonly workspaceId: WorkspaceId,
+    readonly path: string,
+    readonly ownerId: WorkspaceId,
+  ) {
+    super(`cannot relocate workspace '${workspaceId}' to '${path}': workspace '${ownerId}' already owns that path`)
+    this.name = 'WorkspacePathConflictError'
+  }
+}
+
 
 /** The session an archive request is about to write into the archive set. */
 export interface SessionActivityRequest {
@@ -199,7 +227,13 @@ export class WorkspaceRegistry extends Service {
 
   private readonly host: WorkspaceEntityHost = {
     table: () => this.requireTable(),
-    candidateMatches: (id, path) => this.sessionPaths.get(id) === path || this.missingSessionPaths.has(id),
+    candidateMatches: (id, record) => {
+      const resolved = this.sessionPaths.get(id)
+      if (resolved !== undefined) {
+        return resolved === record.path || (record.previousPaths?.includes(resolved) ?? false)
+      }
+      return this.missingSessionPaths.has(id)
+    },
     readSessionHeader: id => this.readSessionHeader(id),
     sessionHeader: (id) => {
       const header = this.headers.get(id)
@@ -213,16 +247,6 @@ export class WorkspaceRegistry extends Service {
       this.sessionPaths.set(id, path)
       this.missingSessionPaths.delete(id)
       this.invalidSessionPaths.delete(id)
-    },
-    assertPathAvailable: (id, path) => {
-      for (const other of this.entities.values()) {
-        if (other.id !== id && other.path === path) {
-          throw new Error(
-            `cannot relocate workspace '${id}' to '${path}': `
-            + `workspace '${other.id}' already owns that path`,
-          )
-        }
-      }
     },
     refreshSessionIndex: async (id) => {
       const live = this.ctx.get('sessions')?.get(id)?.header
@@ -366,9 +390,12 @@ export class WorkspaceRegistry extends Service {
 
   /**
    * Move one Workspace's stored directory to another existing path. Rejects
-   * when the id is unknown, the path is not an existing directory, or another
-   * Workspace already owns the canonical path. Session membership follows
-   * {@link Workspace.relocate}.
+   * with {@link WorkspaceNotFoundError} when the id is unknown,
+   * {@link WorkspacePathConflictError} when another Workspace already owns
+   * the canonical path, or a filesystem error when the path is not an existing
+   * directory. The prior canonical path is retained on the record so already
+   * accounted Sessions keep membership even if the old directory still exists
+   * or reappears later.
    * @param id - Workspace registration to rewrite.
    * @param path - Existing directory in a fully qualified path spelling.
    * @returns the relocated Workspace.
@@ -376,25 +403,19 @@ export class WorkspaceRegistry extends Service {
   relocate(id: WorkspaceId, path: string): Promise<Workspace> {
     return this.enqueueOperation(async () => {
       const entity = this.entities.get(id)
-      if (entity === undefined) {
-        throw new Error(`cannot relocate unknown workspace '${id}'`)
+      if (entity === undefined) throw new WorkspaceNotFoundError(id)
+      const canonical = await realpathNormalize(path)
+      if (!(await stat(canonical)).isDirectory()) {
+        throw new Error(`cannot relocate workspace '${id}' to '${canonical}': path is not a directory`)
       }
-      await entity.relocate(path)
+      for (const other of this.entities.values()) {
+        if (other.id !== id && other.path === canonical) {
+          throw new WorkspacePathConflictError(id, canonical, other.id)
+        }
+      }
+      await entity.relocate(canonical)
       return entity
     })
-  }
-
-  /**
-   * Find the Workspace that accounts a Session, if any. Membership uses the
-   * same filtered {@link Workspace.sessionIds} view as grouping surfaces.
-   * @param sessionId - Session to look up.
-   * @returns the owning Workspace, or `undefined` when unaccounted.
-   */
-  workspaceForSession(sessionId: SessionId): Workspace | undefined {
-    for (const entity of this.list()) {
-      if (entity.sessionIds.includes(sessionId)) return entity
-    }
-    return undefined
   }
 
   /**
@@ -937,7 +958,7 @@ export class WorkspaceRegistry extends Service {
     for (const entity of this.entities.values()) {
       const record = this.requireTable().get(entity.id) as WorkspaceRecord
       for (const sessionId of record.sessionIds) {
-        if (this.host.candidateMatches(sessionId, record.path)) continue
+        if (this.host.candidateMatches(sessionId, record)) continue
         const path = this.sessionPaths.get(sessionId)
         const reason = this.invalidSessionPaths.get(sessionId)
           ?? (this.headers.has(sessionId)
