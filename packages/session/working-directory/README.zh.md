@@ -1,5 +1,5 @@
 ---
-description: "改变一个 Session 的工作目录，同时保留已有进程各自的目录。所选目录可通过回放恢复，并出现在用户上下文中。当前目录消失时，只要原始项目仍然存在，就恢复到原始项目。"
+description: "改变一个 Session 的工作目录，同时保留已有进程各自的目录。所选目录可通过回放恢复，并出现在用户上下文中。Workspace 搬迁后，Session 会随之切换到新目录，除非它仍有独立的工作目录，例如工作树。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-改变一个 Session 的工作目录，同时保留已有进程各自的目录。所选目录可通过回放恢复，并出现在用户上下文中。当前目录消失时，只要原始项目仍然存在，就恢复到原始项目。
+改变一个 Session 的工作目录，同时保留已有进程各自的目录。所选目录可通过回放恢复，并出现在用户上下文中。Workspace 搬迁后，Session 会随之切换到新目录，除非它仍有独立的工作目录，例如工作树。
 
 ## 目录
 
@@ -35,7 +35,11 @@ kind: "package-reference"
 
 读取 `workingDirectory` 投影的 Client 程序从 `@deepseek-ai/dsh-working-directory/types` 导入其类型声明，该入口不加载运行时代码。
 
-目录验证与发布通过 `working-directory/access` 委派，使正在删除某目录的所有者可以阻塞进入该目录的 `ensure` 与 `set`，直到其操作结束。监听器只为请求路径或当前路径上的操作等待，等待时遵守请求的 `signal`，其余情况立即调用 `next()`；拒绝会使本次访问失败并保持记录的目录不变，不做回退。当当前目录与原始项目均不可用时，`working-directory/recover` 收集有序的候选回退路径（若可选的 Workspace 注册表仍计入该 Session，则默认回退到该 Workspace 的当前路径）；`resolveDirectory` 以只读方式执行同一探测与恢复链而不改写 Session 日志。已有子进程保留各自的目录。
+如果记录的目录仍存在，且不指向该 Session 所属 Workspace 的旧根目录，`ensure` 会保留它。否则，`ensure` 会尝试搬迁后的 Workspace 根目录；若 Workspace 未搬迁，则尝试原始项目目录。如果两者都不可用，`working-directory/recover` 监听器可依次提供其他候选路径；可选的 Workspace 注册表默认提供所属 Workspace 的路径。即使旧根目录重新出现，或候选路径通过符号链接指向它，服务也不会选用它。
+
+`resolveDirectory` 在只读检查时按相同规则选择目录，不改写日志，也不将通知排入收件箱。若没有可用目录，它会返回搬迁后的 Workspace 路径；若未搬迁，则返回记录的回退路径。如果搬迁后的路径指回旧根目录，只读检查会失败。除路径不存在以外的文件系统错误会继续向上传递。
+
+目录验证与发布通过 `working-directory/access` 委派，使正在删除某目录的所有者可以阻塞进入该目录的 `ensure` 与 `set`，直到其操作结束。监听器只为请求路径或当前路径上的操作等待，等待时遵守请求的 `signal`，其余情况立即调用 `next()`；拒绝会使本次访问失败并保持记录的目录不变，不做回退。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -43,7 +47,7 @@ kind: "package-reference"
 <details>
 <summary>实现细节 — 点击展开</summary>
 
-Session 投影拥有当前目录，并通过 Session observation 暴露它，因此冷态读取方无需激活 Agent 即可使用；header 继续标识原始项目。服务记录的每次变更都是 `workspace-root/change`。折叠忽略早期版本存储的 `working-directory/change` 事件，现在没有写入方，因此模型曾选择的目录永远不会成为工作区。每个 Session 的变更串行执行，通过文件系统 provider 验证，并检查取消状态与 Agent 生命周期，提交事件后排入用户上下文通知。若提交后通知入队失败，操作仍返回已提交的目录并记录警告；下一次请求或恢复仍会收到必需的目录上下文。提示词组装在发布必需的上下文条目前验证当前目录。已有进程与沙箱授权继续由各自的服务拥有。[服务实现](src/index.ts) 定义 API。失败均为 `WorkingDirectoryError`：路径为空或格式错误时为 `WORKING_DIRECTORY_INVALID`，请求切换到不存在的目录时为 `WORKING_DIRECTORY_NOT_FOUND`，当前目录与原始项目都不存在或服务已释放时为 `WORKING_DIRECTORY_UNAVAILABLE`。
+Session 投影通过 Session observation 暴露已提交的目录；header 继续标识原始项目。服务记录的每次变更都是 `workspace-root/change`。折叠忽略早期版本存储的 `working-directory/change` 事件，现在没有写入方，因此模型曾选择的目录永远不会成为工作区。每个 Session 的变更串行执行，通过文件系统 provider 验证，并检查取消状态与 Agent 生命周期，提交事件后排入用户上下文通知。若提交后通知入队失败，操作仍返回已提交的目录并记录警告；下一次请求或恢复仍会收到必需的目录上下文。提示词组装在发布必需的上下文条目前验证当前目录。已有进程与沙箱授权继续由各自的服务拥有。[服务实现](src/index.ts) 定义 API。`WorkingDirectoryError` 区分无效路径（`WORKING_DIRECTORY_INVALID`）、显式切换时指定的目录不存在（`WORKING_DIRECTORY_NOT_FOUND`），以及验证时没有可用目录或服务已释放（`WORKING_DIRECTORY_UNAVAILABLE`）。
 
 不发布 `./invariant` 伴生模块，因为服务从 Session 投影读取唯一的目录状态，并在使用时检查文件系统有效性。
 
@@ -82,7 +86,7 @@ Session 投影拥有当前目录，并通过 Session observation 暴露它，因
 <a id="known-limitations-and-deferred-work"></a>
 
 - **已存储的目录变更** — 早期版本存储的 Session 在原始项目中恢复，即使它进入过工作树或模型切换过目录。`enter_worktree` 或其他 Host 移动可以让它回到工作树。
-- **原始项目缺失** — 当前目录与原始项目均不可用时，除非 `working-directory/recover` 监听器或可选的 Workspace 注册表提供现存的候选回退目录（例如搬迁后的 Workspace 路径，此时 `ensure` 会恢复到首个现存候选目录并排入常规通知），提示词组装会拒绝每个模型轮次，包括纯聊天轮次。否则请先恢复原始目录、搬迁 Workspace，或通过 SDK 的 `setWorkingDirectory`（Python 中为 `set_working_directory`）或 `ctx.workingDirectory.set` 选择现有的绝对目录，再重试。已有 shell 保留各自进程的目录。
+- **目录不可用** — 没有可用目录时，提示词组装会拒绝每个模型轮次。请恢复所选项目、搬迁 Workspace，或通过 SDK 的 `setWorkingDirectory`（Python 中为 `set_working_directory`）或 `ctx.workingDirectory.set` 选择现有的独立目录，再重试。
 
 <a id="dev-note"></a>
 ### 开发备注

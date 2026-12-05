@@ -1348,7 +1348,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 }
 ```
 
-来源：[`packages/session/working-directory/src/index.ts:80`](../packages/session/working-directory/src/index.ts)
+来源：[`packages/session/working-directory/src/index.ts:77`](../packages/session/working-directory/src/index.ts)
 
 ### `workspace/*`
 
@@ -1381,7 +1381,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 }
 ```
 
-来源：[`packages/session/working-directory/src/index.ts:85`](../packages/session/working-directory/src/index.ts)
+来源：[`packages/session/working-directory/src/index.ts:82`](../packages/session/working-directory/src/index.ts)
 
 ## 已解析的持久化类型
 
@@ -6489,7 +6489,7 @@ SHA-256: `792eb6cb1f6bed8331e25d90ebd3b84a5c2c3f0f346ac5f64c4fb1d077eb463b`
 
 SHA-256: `da60ed58a8fa23d7aa4920ab5c1f4e3d28109cb0797ef9e5c8b125721b847582`
 
-来源：[`packages/session/working-directory/src/index.ts:80`](../packages/session/working-directory/src/index.ts) · [`packages/session/working-directory/src/index.ts:85`](../packages/session/working-directory/src/index.ts)
+来源：[`packages/session/working-directory/src/index.ts:77`](../packages/session/working-directory/src/index.ts) · [`packages/session/working-directory/src/index.ts:82`](../packages/session/working-directory/src/index.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -8422,7 +8422,7 @@ SHA-256: `9edc162949abf93bd5ff049191b345454ba104f583937ce5580fb50f067d2b94`
 
 SHA-256: `2235d957bf4b7c6cf959231d480f0ba1f3a6d72d82981493fb6c7c963021d3d5`
 
-来源：[`packages/session/working-directory/src/index.ts:67`](../packages/session/working-directory/src/index.ts)
+来源：[`packages/session/working-directory/src/index.ts:64`](../packages/session/working-directory/src/index.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

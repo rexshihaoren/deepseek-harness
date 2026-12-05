@@ -124,7 +124,7 @@ describe('SessionSkillCatalog', () => {
     }
   })
 
-  it('recovers through the real WorkspaceRegistry working-directory/recover seam for both cold and live paths', async () => {
+  it('lists skills from the relocated Workspace before a live Session commits the move', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-skills-relocate-'))
     const storeRoot = join(root, 'store')
     const oldDir = join(root, 'old')
@@ -152,7 +152,6 @@ describe('SessionSkillCatalog', () => {
       const sessionId = brandString<SessionId>('real-relocated-session')
       const session = ctx.sessions.create(sessionId, { meta: { cwd: oldDir } })
       await workspace.attachSession(sessionId)
-      await rm(oldDir, { recursive: true })
       await ctx.workspaceRegistry.relocate(workspace.id, newDir)
 
       const observed = observation(sessionId, { cwd: oldDir, workingDirectory: oldDir })
@@ -160,14 +159,12 @@ describe('SessionSkillCatalog', () => {
       const list = vi.fn(() => Promise.resolve([]))
       ctx.provide('skills', { list } as never)
 
-      // Cold read: recovers via working-directory/recover without mutating the Session log.
       await expect(new SessionSkillCatalog(ctx).list({ sessionId }, new AbortController().signal))
         .resolves.toEqual({ skills: [] })
       expect(list).toHaveBeenCalledWith({ cwd: canonicalNew, scope: undefined })
       expect(session.snapshotEvents().filter(event => event.type === 'workspace-root/change')).toEqual([])
 
-      // Live turn recovery: commits workspace-root/change to the relocated path.
-      const agent = { id: sessionId, session, status: 'idle', ctx, injectNotice: vi.fn() } as never
+      const agent = { id: sessionId, session, status: 'idle', ctx, inject: vi.fn() } as never
       await expect(ctx.workingDirectory.ensure(agent, new AbortController().signal)).resolves.toBe(canonicalNew)
       expect(ctx.workingDirectory.get(session)).toBe(canonicalNew)
     } finally {

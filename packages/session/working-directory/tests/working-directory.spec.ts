@@ -1,39 +1,11 @@
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
-import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
-import WorkingDirectory, { type Config as WorkingDirectoryConfig } from '@deepseek-ai/dsh-working-directory'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { brandString } from '@deepseek-ai/dsh-brand'
-
-async function fixture(config?: (root: string) => WorkingDirectoryConfig) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-working-directory-')))
-  const ctx = new Context()
-  try {
-    await mountAgentLoopTestDependencies(ctx, { systemPrompt: { includeRuntimeContext: false } })
-    await ctx.plugin(LocalFileSystem, { cwd: root })
-    const directoryFiber = ctx.plugin(WorkingDirectory, config?.(root) ?? {})
-    await directoryFiber
-    const harness = await mountAgentLoopTestHarness(ctx)
-    const agent = await harness.create(brandString<SessionId>('directory-owner'), {}, { cwd: root })
-    return {
-      ctx, root, agent, harness, directoryFiber,
-      async [Symbol.asyncDispose]() {
-        await ctx.fiber.dispose()
-        await rm(root, { recursive: true, force: true })
-      },
-    }
-  } catch (error) {
-    await ctx.fiber.dispose()
-    await rm(root, { recursive: true, force: true })
-    throw error
-  }
-}
+import { fixture } from './fixture.ts'
 
 describe('Session working directories', () => {
   it('keeps origin metadata and other Sessions independent while logging the changed directory', async () => {
@@ -224,7 +196,7 @@ describe('Session working directories', () => {
     const owned = await f.harness.create(brandString<SessionId>('ws-owned'), {}, { cwd: origin })
     const stray = await f.harness.create(brandString<SessionId>('ws-stray'), {}, { cwd: origin })
     f.ctx.provide('workspaceRegistry', {
-      list: () => [{ path: relocated, sessionIds: [owned.session.id] }],
+      list: () => [{ path: relocated, previousPaths: [], sessionIds: [owned.session.id] }],
     } as never)
     await rm(origin, { recursive: true })
 
@@ -366,7 +338,7 @@ describe('Session working directories', () => {
     }
   })
 
-  it.each(['ensure', 'set'] as const)('aborts and drains pending %s before disposal completes', async (operation) => {
+  it.each(['ensure', 'set', 'resolveDirectory'] as const)('aborts and drains pending %s before disposal completes', async (operation) => {
     await using f = await fixture()
     const directories = f.ctx.workingDirectory
     const entered = Promise.withResolvers<AbortSignal>()
@@ -383,7 +355,7 @@ describe('Session working directories', () => {
     })
     const pending = operation === 'ensure'
       ? directories.ensure(f.agent)
-      : directories.set(f.agent, f.root)
+      : operation === 'set' ? directories.set(f.agent, f.root) : directories.resolveDirectory(f.agent.session.header)
     const rejection = expect(pending).rejects.toThrow('working-directory service disposed')
     let disposal: Promise<void> | undefined
     try {
@@ -438,6 +410,22 @@ describe('Session working directories', () => {
       await Promise.allSettled([pending, rejection])
       probe.mockRestore()
     }
+  })
+
+  it('does not ask recovery providers to act on an Agent disposed during a missing-directory probe', async () => {
+    await using f = await fixture()
+    const recover = vi.fn()
+    f.ctx.on('working-directory/recover', (_request, next) => {
+      recover()
+      return next()
+    })
+    vi.spyOn(f.ctx.fs, 'stat').mockImplementationOnce(async () => {
+      await f.agent.ctx.fiber.dispose()
+      return undefined
+    })
+    await expect(f.ctx.workingDirectory.ensure(f.agent)).rejects.toThrow('inactive context')
+    expect(recover).not.toHaveBeenCalled()
+    expect(f.agent.session.snapshotEvents().filter(event => event.type === 'workspace-root/change')).toEqual([])
   })
 
   it('returns committed state and warns when the notice cannot be queued', async () => {

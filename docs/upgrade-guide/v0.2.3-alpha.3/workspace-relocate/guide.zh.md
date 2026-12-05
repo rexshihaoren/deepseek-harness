@@ -9,9 +9,11 @@ description: "Workspace Remote 新增 relocate；working-directory 的 ensure �
 
 ## 变更
 
-Host 与 Remote 客户端可通过 `workspace/relocate`（`ctx.workspaceRegistry.relocate`、Client `workspaces.relocate`）将已有 Workspace 指向另一个绝对目录。仅改标题的 `rename` 不变。搬迁会在 `previousPaths` 中保留历史规范路径，使已计入 Session 在旧目录仍存在或之后重建时仍维持归属；目标路径已被其他 Workspace 占用时以 `workspace/path-conflict`（`WorkspacePathConflictError`）拒绝。当 Session 的当前目录与原始项目目录均不可用时，`ctx.workingDirectory.ensure` 以及只读的 `ctx.workingDirectory.resolveDirectory`（供冷态技能目录与工作区文件视图使用）经由 `working-directory/recover` 瀑布恢复，默认回退到可选 Workspace 注册表中该 Session 的当前 Workspace 路径。在已搬迁的 Workspace 中 Fork Session 时，子会话的 header `cwd` 会写入 Workspace 的当前路径，确保挂接成功。
+Host 与 Remote 客户端可通过 `workspace/relocate`（`ctx.workspaceRegistry.relocate`、Client `workspaces.relocate`）将已有 Workspace 指向另一个目录。`rename` 仍只改标题。Session 保持原有归属；在旧路径注册的第二个 Workspace 不能接管这些 Session。目标已属于其他 Workspace 时返回 `workspace/path-conflict`，目标路径无效时返回 `workspace/invalid-path`。存储故障不属于路径错误。
+
+原先使用 Workspace 旧根目录的成员 Session 会跟随新根目录，即使旧目录仍然存在或已被重建。单独选定且仍有效的工作树不受影响。冷态技能和文件读取不修改 Session 日志。下一个活态轮次会记录目录变更；派生会话保留继承的事件，若继承的目录是已被替换的根目录，则使用新根目录。
 
 ## 迁移
 
 1. 项目目录在磁盘上移动后，对同一项目身份调用 `workspace/relocate`（或 `ctx.workspaceRegistry.relocate(id, path)`）并传入仍存在的绝对目录；不要在新路径再创建一个 Workspace 并丢弃旧注册。
-2. 用 `workspace.status() === 'ok'`、匹配的 `workspace.path`，以及对原始路径已不存在但仍被计入的 Session 成功跑通下一轮（或 SDK `getWorkingDirectory`）来确认。
+2. 确认 `workspace.status()` 解析为 `'ok'`，且 `workspace.path` 是新目录。在原先使用旧根目录的 Session 中，检查文件视图或下一个轮次是否显示新目录。无需删除旧目录。

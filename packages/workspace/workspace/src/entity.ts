@@ -1,8 +1,8 @@
 /**
  * Package-private workspace entity: the single {@link Workspace}
  * implementation. Holds a record snapshot that is swapped in place after each
- * durable mutation; every write funnels through the private `mutate` so
- * `updatedAt` stamping and invalid-account pruning happen exactly once.
+ * durable mutation. The registry's membership queue orders validation, the
+ * record write and publication of its membership index.
  * Not re-exported from the package entrypoint — consumers see only the
  * `Workspace` interface.
  * @module @deepseek-ai/dsh-workspace/src/entity
@@ -11,6 +11,7 @@
 import { stat } from 'node:fs/promises'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { candidateMatches, inspectHeader, type IndexedSession } from './membership.ts'
 import type { WorkspaceRecord } from './spec.ts'
 import type { Workspace, WorkspaceId } from './types.ts'
 import { realpathNormalize } from './paths.ts'
@@ -26,12 +27,7 @@ export class WorkspaceMoveInvalidError extends Error {
   }
 }
 
-/**
- * The registry-owned machinery an entity mutates through. Entities never see
- * the registry itself — only the open table, the canonical session-path
- * index backing the `sessionIds` projection, its header index, and
- * attach-time header reads.
- */
+/** Registry-owned accounting operations and committed header observations. */
 export interface WorkspaceEntityHost {
   /**
    * Resolve the open `workspaces` table.
@@ -39,46 +35,32 @@ export interface WorkspaceEntityHost {
    */
   table(): KvTable<WorkspaceId, WorkspaceRecord>
 
-  /**
-   * Validate an already-accounted session against the workspace's current path
-   * or prior relocated paths, preserving ownership when its fully qualified
-   * cwd cannot resolve because a path component is missing.
-   * @param id - Session already present in this workspace's candidate account.
-   * @param record - Workspace record providing the current and prior canonical paths.
-   * @returns whether the candidate remains a member.
-   */
-  candidateMatches(id: SessionId, record: Pick<WorkspaceRecord, 'path' | 'previousPaths'>): boolean
+  /** Committed observations shared by all Workspace projections. */
+  readonly index: Map<SessionId, IndexedSession>
 
   /**
-   * Read one stored session header for attach validation.
+   * Read one live, indexed or persisted header without updating the index.
    * @param id - The session whose header to read.
-   * @returns the header; rejects when session persistence is absent or holds
-   * no session with this id.
+   * @returns the header, or undefined on a definite miss. Persistence failures reject.
    */
-  readSessionHeader(id: SessionId): Promise<SessionHeader>
+  readSessionHeader(id: SessionId): Promise<SessionHeader | undefined>
 
   /**
-   * Read the indexed header of a session that {@link candidateMatches} accepted.
-   * @param id - Session currently returned by `sessionIds`.
-   * @returns the immutable indexed header.
+   * Order an entity write with other account and registration changes.
+   * @param id - Workspace registration required at this queue slot.
+   * @param operation - Validation, durable write, and publication at this queue slot.
+   * @returns settlement of the operation.
    */
-  sessionHeader(id: SessionId): SessionHeader
+  enqueue(id: WorkspaceId, operation: () => Promise<void>): Promise<void>
 
   /**
-   * Publish a successfully validated canonical cwd to the projection index.
-   * @param id - Validated session id.
-   * @param path - Canonical existing directory from the immutable header cwd.
+   * Check all durable accounts, including candidates filtered from the visible projection.
+   * @param id - Session not already accounted by the attaching Workspace.
    */
-  rememberSessionPath(id: SessionId, path: string): void
-
-  /**
-   * Re-read one Session header into the membership index before a path rewrite.
-   * @param id - Accounted Session to refresh.
-   */
-  refreshSessionIndex(id: SessionId): Promise<void>
+  assertUnowned(id: SessionId): void
 }
 
-/** Chain-slot abort sentinel thrown by the update fn when the record needs no change; only `mutate` observes it. */
+/** Abort a table update without a write or change notification. */
 const unchangedSentinel = new Error('workspace record unchanged (internal sentinel)')
 
 /** The single {@link Workspace} implementation; constructed only by the registry. */
@@ -102,6 +84,10 @@ export class WorkspaceEntity implements Workspace {
     return this.record.path
   }
 
+  get previousPaths(): readonly string[] {
+    return this.record.previousPaths?.slice() ?? []
+  }
+
   get title(): string {
     return this.record.title
   }
@@ -115,12 +101,21 @@ export class WorkspaceEntity implements Workspace {
   }
 
   get sessionIds(): readonly SessionId[] {
-    return this.record.sessionIds.filter(id => this.host.candidateMatches(id, this.record))
+    return this.projectMembers(header => header.id)
   }
 
   /** Reads the registry's startup and attach-time header index without persistence I/O. */
   getSessionHeaders(): readonly SessionHeader[] {
-    return this.sessionIds.map(id => this.host.sessionHeader(id))
+    return this.projectMembers(header => header)
+  }
+
+  private projectMembers<T>(select: (header: SessionHeader) => T): T[] {
+    const members: T[] = []
+    for (const id of this.record.sessionIds) {
+      const entry = this.host.index.get(id)
+      if (entry !== undefined && candidateMatches(entry, this.record)) members.push(select(entry.header))
+    }
+    return members
   }
 
   async setTitle(title: string): Promise<void> {
@@ -135,25 +130,29 @@ export class WorkspaceEntity implements Workspace {
    * @param canonical - validated canonical target directory.
    */
   async relocate(canonical: string): Promise<void> {
-    // Refresh before rewriting path so a just-removed origin becomes a
-    // missing-directory candidate instead of a stale exact-path match.
-    await Promise.all(this.record.sessionIds.map(id => this.host.refreshSessionIndex(id)))
-    await this.mutate((record) => {
+    const staged = new Map<SessionId, IndexedSession>()
+    for (const id of this.record.sessionIds) {
+      const header = await this.host.readSessionHeader(id)
+      if (header !== undefined) staged.set(id, await inspectHeader(header, 'relocate'))
+    }
+    await this.commit((record) => {
       if (record.path === canonical) return record
       const previousPaths = [
         ...(record.previousPaths ?? []).filter(entry => entry !== canonical),
         record.path,
       ]
       return { ...record, path: canonical, previousPaths }
-    })
+    }, staged)
   }
 
-  async attachSession(sessionId: SessionId): Promise<void> {
-    // Validation is skipped when the settled snapshot already accounts the
-    // id: the cwd fact was checked when it first attached. Membership itself is
-    // decided on the write chain inside `mutate`, never on this snapshot.
-    if (!this.record.sessionIds.includes(sessionId)) {
+  attachSession(sessionId: SessionId): Promise<void> {
+    return this.host.enqueue(this.id, async () => {
+      if (this.record.sessionIds.includes(sessionId)) return this.commit(record => record)
+      this.host.assertUnowned(sessionId)
       const header = await this.host.readSessionHeader(sessionId)
+      if (header === undefined) {
+        throw new Error(`cannot validate session '${sessionId}': session persistence holds no such session`)
+      }
       if (header.cwd === undefined) {
         throw new Error(
           `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
@@ -182,11 +181,9 @@ export class WorkspaceEntity implements Workspace {
           + `its cwd resolves to '${cwd}'`,
         )
       }
-      this.host.rememberSessionPath(sessionId, cwd)
-    }
-    await this.mutate(record => record.sessionIds.includes(sessionId)
-      ? record
-      : { ...record, sessionIds: [sessionId, ...record.sessionIds] })
+      await this.commit(record => ({ ...record, sessionIds: [sessionId, ...record.sessionIds] }),
+        new Map([[sessionId, { header, kind: 'directory', path: cwd }]]))
+    })
   }
 
   async insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void> {
@@ -228,35 +225,30 @@ export class WorkspaceEntity implements Workspace {
     }
   }
 
-  /**
-   * The single write path: run `fn` on the domain write chain via
-   * `table.update`, stamping `updatedAt` and pruning candidates that no
-   * longer pass the candidate membership check, then swap the
-   * snapshot.
-   *
-   * `fn` sees the value current at its chain slot, so membership decisions
-   * (attach/detach idempotence) are race-free against queued writes; a fn
-   * signalling no change by returning `current` verbatim aborts the slot
-   * through the sentinel when pruning also finds nothing, so a no-op neither
-   * rewrites the medium nor emits a change event.
-   */
-  private async mutate(fn: (record: WorkspaceRecord) => WorkspaceRecord): Promise<void> {
-    let next: WorkspaceRecord
+  private mutate(fn: (record: WorkspaceRecord) => WorkspaceRecord): Promise<void> {
+    return this.host.enqueue(this.id, () => this.commit(fn))
+  }
+
+  /** Commit from inside the registry queue; a failed write publishes neither the record nor staged observations. */
+  private async commit(
+    fn: (record: WorkspaceRecord) => WorkspaceRecord,
+    staged?: ReadonlyMap<SessionId, IndexedSession>,
+  ): Promise<void> {
     try {
-      next = await this.host.table().update(this.id, (current) => {
+      this.record = await this.host.table().update(this.id, (current) => {
         const changed = fn(current)
         const sessionIds = changed.sessionIds.filter(
-          id => this.host.candidateMatches(id, changed),
+          id => candidateMatches(staged?.get(id) ?? this.host.index.get(id), changed),
         )
-        if (changed === current && sessionIds.length === current.sessionIds.length) {
+        if (changed === current && sessionIds.length === current.sessionIds.length
+          && (staged === undefined || this.sessionIds.length === sessionIds.length)) {
           throw unchangedSentinel
         }
         return { ...changed, sessionIds, updatedAt: new Date().toISOString() }
       })
     } catch (error) {
-      if (error === unchangedSentinel) return
-      throw error
+      if (error !== unchangedSentinel) throw error
     }
-    this.record = next
+    if (staged !== undefined) for (const [id, entry] of staged) this.host.index.set(id, entry)
   }
 }

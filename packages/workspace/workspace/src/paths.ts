@@ -6,9 +6,18 @@
 import { realpath, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
 
-const INVALID_DESTINATION_CODES: ReadonlySet<NodeJS.ErrnoException['code']> = new Set([
+const INVALID_DIRECTORY_CODES: ReadonlySet<NodeJS.ErrnoException['code']> = new Set([
   'ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG', 'EINVAL',
 ])
+
+/**
+ * Classify a Host filesystem failure as an invalid directory rather than an inspection outage.
+ * @param code - Code from a Host realpath or stat failure.
+ * @returns whether the path cannot name a directory, as opposed to a failed inspection.
+ */
+export function isInvalidDirectoryCode(code: string | undefined): boolean {
+  return INVALID_DIRECTORY_CODES.has(code)
+}
 
 /** A relocation destination does not name an existing, fully qualified directory. */
 export class WorkspaceInvalidPathError extends Error {
@@ -86,7 +95,7 @@ export async function relocationDirectory(path: string): Promise<string> {
     if ((await stat(canonical)).isDirectory()) return canonical
   } catch (error) {
     const cause = error as NodeJS.ErrnoException
-    if (INVALID_DESTINATION_CODES.has(cause.code)) {
+    if (isInvalidDirectoryCode(cause.code)) {
       throw new WorkspaceInvalidPathError(path, cause.message, { cause })
     }
     throw error

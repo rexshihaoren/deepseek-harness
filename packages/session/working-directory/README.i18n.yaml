@@ -3,23 +3,23 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/session/working-directory/README.md
 /:
-  en: 06d920cc3955e86b
-  zh: 585026a33ed20a0f
+  en: 33c97183cfdaa3c7
+  zh: 33bee94d4c82a06e
 /deepseek-ai-dsh-working-directory:
   en: 95a830627ed07991
   zh: 91d15dd147bc21ab
 /deepseek-ai-dsh-working-directory/summary:
-  en: 594fc1c3e0a4e9e3
-  zh: 21b605d98f2ca5cb
+  en: e5321bbfd5acc0b8
+  zh: 45c46ce15f407dd7
 /deepseek-ai-dsh-working-directory/table-of-contents:
   en: d152484eb41ac6b4
   zh: 87d7d2dbd7777429
 /deepseek-ai-dsh-working-directory/use-this-package:
-  en: 3f180136f21a4a87
-  zh: d86df1cc1136de27
+  en: 1d2b0e2ba65175e7
+  zh: de5a99a804fad694
 /deepseek-ai-dsh-working-directory/understand-the-implementation:
-  en: 72f9d764f7caa22e
-  zh: 8598c11c937f2236
+  en: 6d2f6f4fbd714797
+  zh: 25c1fea78148172c
 /deepseek-ai-dsh-working-directory/further-exploration:
   en: eabff683146786c8
   zh: 7997dec17802ef64
@@ -39,8 +39,8 @@
   en: f5a095acef81df3b
   zh: 758796edbc4337fc
 /deepseek-ai-dsh-working-directory/known-limitations-and-deferred-work:
-  en: d4c92f25baacb12c
-  zh: 07df6ffc1f2351bf
+  en: f603e39383e2e499
+  zh: 6c5df251350c4d22
 /deepseek-ai-dsh-working-directory/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: a4b126f9a4eaca6f

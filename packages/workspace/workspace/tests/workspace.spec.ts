@@ -1,7 +1,7 @@
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { z } from 'zod'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, relative } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -56,10 +56,14 @@ async function harness(options: HarnessOptions = {}) {
   ctx.provide('storageDomain', facility)
 
   let listed = options.sessions ?? []
-  const list = vi.fn(async (): Promise<SessionPersistenceSnapshot[]> =>
-    listed.map(header => ({ header, revision: brandString<SessionPersistenceRevision>(`rev-${header.id}`) })))
+  const snapshot = (header: SessionHeader): SessionPersistenceSnapshot =>
+    ({ header, revision: brandString<SessionPersistenceRevision>(`rev-${header.id}`) })
+  const list = vi.fn(async (): Promise<SessionPersistenceSnapshot[]> => listed.map(snapshot))
   const open = vi.fn(() => { throw new Error('event bodies must not be opened') })
-  const stat = vi.fn(() => { throw new Error('per-session stat must not be needed') })
+  const stat = vi.fn(async (id: SessionId): Promise<SessionPersistenceSnapshot | undefined> => {
+    const header = listed.find(entry => entry.id === id)
+    return header === undefined ? undefined : snapshot(header)
+  })
   ctx.provide('sessionPersistence', { list, open, stat } as never)
 
   if (options.sessionStore === true) {
@@ -362,6 +366,30 @@ describe('WorkspaceRegistry lifecycle and bootstrap', () => {
     const nextFiber = await result.ctx.plugin(WorkspaceRegistry)
     expect(result.ctx.workspaceRegistry.list().map(workspace => workspace.id)).toEqual([first.id])
     await nextFiber.dispose()
+  })
+
+  it('drains admitted membership writes before closing their domain', async () => {
+    const dir = await makeDir('closing')
+    const member = header('closing', dir)
+    const h = await harness()
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const workspace = await h.registry.create(dir)
+    h.setSessions([member])
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const stat = h.stat.getMockImplementation()!
+    h.stat.mockImplementationOnce(async (id) => {
+      entered.resolve(undefined)
+      await release.promise
+      return stat(id)
+    })
+    const attach = workspace.attachSession(member.id)
+    await entered.promise
+    const retitle = workspace.setTitle('Committed')
+    const close = h.fiber.dispose()
+    release.resolve(undefined)
+    await Promise.all([attach, retitle, close])
+    expect(storedRecord(h.pool, workspace.id)).toMatchObject({ title: 'Committed', sessionIds: [member.id] })
   })
 })
 
@@ -786,6 +814,53 @@ describe('Workspace session ordering', () => {
 })
 
 describe('workspace relocate', () => {
+  it('aborts relocation when inspecting an indexed member fails with an I/O error', async () => {
+    const origin = await makeDir('metadata-origin')
+    const target = await makeDir('metadata-target')
+    const member = header('indexed', origin)
+    const h = await harness({ sessions: [member] })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const [workspace] = h.registry.list()
+    const before = storedRecord(h.pool, workspace!.id)
+    const cause = Object.assign(new Error('metadata unavailable'), { code: 'EIO' })
+    const spy = vi.spyOn(workspacePaths, 'realpathNormalize').mockRejectedValueOnce(cause)
+    onTestFinished(() => { spy.mockRestore() })
+
+    await expect(h.registry.relocate(workspace!.id, target)).rejects.toBe(cause)
+    expect(workspace!.getSessionHeaders()).toEqual([member])
+    expect(storedRecord(h.pool, workspace!.id)).toEqual(before)
+    expect(h.changes).toEqual([])
+    await h.registry.relocate(workspace!.id, target)
+    expect(workspace!.sessionIds).toEqual([member.id])
+  })
+
+  it.each(['file', 'junction'] as const)('retains the owner after a displaced parent becomes a %s and the Host restarts', async (kind) => {
+    const parent = await makeDir('occupied-parent')
+    const origin = join(parent, 'repo')
+    await mkdir(origin)
+    const target = await makeDir('occupied-target')
+    const member = header('moved', await realpath(origin))
+    const h = await harness({ sessions: [member] })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const [workspace] = h.registry.list()
+    await h.registry.relocate(workspace!.id, target)
+    await h.ctx.fiber.dispose()
+    await rm(parent, { recursive: true })
+    if (kind === 'file') await writeFile(parent, 'occupied')
+    else {
+      const unrelated = await makeDir('unrelated-projects')
+      await mkdir(join(unrelated, 'repo'))
+      await symlink(unrelated, parent, 'junction')
+    }
+
+    const restarted = await harness({ pool: h.pool, sessions: [member] })
+    onTestFinished(() => restarted.ctx.fiber.dispose())
+    const restored = restarted.registry.get(workspace!.id)!
+    expect(restored.getSessionHeaders()).toEqual([member])
+    await restored.setTitle('moved')
+    expect(storedRecord(h.pool, restored.id).sessionIds).toEqual([member.id])
+  })
+
   it('brands workspace ids for callers that import the helper', () => {
     expect(brandWorkspaceId('relocate-brand')).toBe('relocate-brand')
   })
@@ -799,6 +874,7 @@ describe('workspace relocate', () => {
     const { ctx, registry, pool } = await harness({ sessions: [header('kept', oldDir)] })
     onTestFinished(() => ctx.fiber.dispose())
     const workspace = await registry.create(oldDir)
+    expect(workspace.previousPaths).toEqual([])
     await workspace.attachSession(brandString<SessionId>('kept'))
     const other = await registry.create(otherDir)
     await rm(oldDir, { recursive: true })
@@ -819,6 +895,7 @@ describe('workspace relocate', () => {
 
     const relocated = await registry.relocate(workspace.id, newDir)
     expect(relocated.path).toBe(canonicalNew)
+    expect(relocated.previousPaths).toEqual([canonicalOld])
     expect(relocated.sessionIds).toEqual(['kept'])
     expect(storedRecord(pool, workspace.id).path).toBe(canonicalNew)
     expect(storedRecord(pool, workspace.id).previousPaths).toEqual([canonicalOld])
@@ -900,14 +977,204 @@ describe('workspace relocate', () => {
     expect(rejected?.reason).toBeInstanceOf(WorkspacePathConflictError)
   })
 
-  it('refreshes live and unreadable session indexes before rewriting the path', async () => {
+  it('keeps the settled membership readable while relocation checks headers and competing writes wait', async () => {
+    const origin = await makeDir('members-origin')
+    const target = await makeDir('members-target')
+    const alias = join(base, 'member-cwd')
+    await symlink(origin, alias, 'junction')
+    const first = header('first', alias, 2)
+    const second = header('second', origin, 1)
+    const arriving = header('arriving', target)
+    const late = header('late', origin)
+    const h = await harness({ sessions: [first, second] })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const workspace = h.registry.list()[0]!
+    h.setSessions([first, second, arriving, late])
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const normalize = workspacePaths.realpathNormalize
+    const spy = vi.spyOn(workspacePaths, 'realpathNormalize').mockImplementation(async (path) => {
+      if (path === alias) {
+        entered.resolve(undefined)
+        await release.promise
+      }
+      return normalize(path)
+    })
+    onTestFinished(() => { spy.mockRestore() })
+
+    const move = h.registry.relocate(workspace.id, target)
+    await entered.promise
+    const during = workspace.getSessionHeaders()
+    const competing = Promise.allSettled([
+      workspace.insertSessionBefore(second.id, first.id),
+      workspace.attachSession(arriving.id),
+      workspace.attachSession(late.id),
+    ])
+    release.resolve(undefined)
+    await move
+    expect(during).toEqual([first, second])
+    const [reorder, attach, staleAttach] = await competing
+    expect(reorder.status).toBe('fulfilled')
+    expect(attach.status).toBe('fulfilled')
+    expect(staleAttach.status).toBe('rejected')
+    expect(workspace.getSessionHeaders()).toEqual([arriving, second, first])
+    expect(storedRecord(h.pool, workspace.id).sessionIds).toEqual([arriving.id, second.id, first.id])
+  })
+
+  it('propagates an uncached header read failure without pruning the durable account', async () => {
+    const origin = await makeDir('uncached-origin')
+    const target = await makeDir('uncached-target')
+    const id = brandString<WorkspaceId>('uncached-workspace')
+    const member = header('uncached', origin)
+    const pool = storedPool([[id, record(origin, [member.id, 'absent'])]], { initialized: true, workspaceIds: [id] })
+    const h = await harness({ pool })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    h.setSessions([member])
+    const failure = Object.assign(new Error('header read failed'), { code: 'EIO' })
+    h.stat.mockRejectedValueOnce(failure)
+
+    await expect(h.registry.relocate(id, target)).rejects.toBe(failure)
+    expect(storedRecord(pool, id)).toEqual(record(origin, [member.id, 'absent']))
+    expect(h.registry.get(id)!.getSessionHeaders()).toEqual([])
+    expect(h.changes).toEqual([])
+    const relocated = await h.registry.relocate(id, target)
+    expect(relocated.getSessionHeaders()).toEqual([member])
+    expect(storedRecord(pool, id).sessionIds).toEqual([member.id])
+  })
+
+  it('publishes a newly visible member even when relocation retains the same path and durable id', async () => {
+    const origin = await makeDir('visible-again')
+    const id = brandString<WorkspaceId>('visible-again')
+    const member = header('available', origin)
+    const pool = storedPool([[id, record(origin, [member.id])]], { initialized: true, workspaceIds: [id] })
+    const h = await harness({ pool })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const workspace = h.registry.get(id)!
+    expect(workspace.sessionIds).toEqual([])
+    h.setSessions([member])
+    await h.registry.relocate(id, origin)
+    expect(workspace.getSessionHeaders()).toEqual([member])
+    expect(h.changes).toMatchObject([{ table: 'workspaces', operation: 'put', value: { sessionIds: [member.id] } }])
+    await h.registry.relocate(id, origin)
+    expect(h.changes).toHaveLength(1)
+  })
+
+  it('keeps the previous header index on write failure and rebuilds it from the unchanged record on restart', async () => {
+    const origin = await makeDir('failed-origin')
+    const target = await makeDir('failed-target')
+    const elsewhere = await makeDir('failed-elsewhere')
+    const alias = join(base, 'failed-alias')
+    await symlink(origin, alias, 'junction')
+    const id = brandString<WorkspaceId>('failed-relocation')
+    const visible = header('visible', alias)
+    const recovered = header('recovered', origin)
+    const row = record(origin, [visible.id, recovered.id])
+    const pool = storedPool([[id, row]], { initialized: true, workspaceIds: [id] })
+    const h = await harness({ pool, sessions: [visible] })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    expect(h.registry.get(id)!.getSessionHeaders()).toEqual([visible])
+    await unlink(alias)
+    await symlink(elsewhere, alias, 'junction')
+    h.setSessions([visible, recovered])
+    pool.failNextWrites = 1
+
+    await expect(h.registry.relocate(id, target)).rejects.toThrow('injected write failure')
+    expect(h.registry.get(id)!.getSessionHeaders()).toEqual([visible])
+    expect(h.registry.get(id)!.path).toBe(origin)
+    expect(storedRecord(pool, id)).toEqual(row)
+    expect(h.changes).toEqual([])
+    await h.ctx.fiber.dispose()
+    const restarted = await harness({ pool, sessions: [visible, recovered] })
+    onTestFinished(() => restarted.ctx.fiber.dispose())
+    expect(restarted.registry.get(id)!.getSessionHeaders()).toEqual([recovered])
+    expect(storedRecord(pool, id)).toEqual(row)
+    await restarted.registry.relocate(id, target)
+    expect(storedRecord(pool, id).sessionIds).toEqual([recovered.id])
+  })
+
+  it('reserves an accounted id for its original owner when another workspace reuses its directory', async () => {
+    const origin = await makeDir('reclaim-origin')
+    const target = await makeDir('reclaim-target')
+    const member = header('resident', origin)
+    const h = await harness({ sessions: [member] })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const original = h.registry.list()[0]!
+    await h.registry.relocate(original.id, target)
+    const replacement = await h.registry.create(origin)
+
+    const [repeat, duplicate] = await Promise.allSettled([
+      original.attachSession(member.id), replacement.attachSession(member.id),
+    ])
+    expect(repeat.status).toBe('fulfilled')
+    expect(duplicate.status).toBe('rejected')
+    expect(storedRecord(h.pool, original.id).sessionIds).toEqual([member.id])
+    expect(storedRecord(h.pool, replacement.id).sessionIds).toEqual([])
+    await h.ctx.fiber.dispose()
+    const restarted = await harness({ pool: h.pool, sessions: [member] })
+    onTestFinished(() => restarted.ctx.fiber.dispose())
+    expect(restarted.registry.get(original.id)!.getSessionHeaders()).toEqual([member])
+    await Promise.all([
+      restarted.registry.get(original.id)!.detachSession(member.id),
+      restarted.registry.get(replacement.id)!.attachSession(member.id),
+    ])
+    expect(storedRecord(h.pool, original.id).sessionIds).toEqual([])
+    expect(storedRecord(h.pool, replacement.id).sessionIds).toEqual([member.id])
+  })
+
+  it('admits only one of two concurrent attaches when the same header can validate against either directory', async () => {
+    const first = await makeDir('attach-first')
+    const second = await makeDir('attach-second')
+    const alias = join(base, 'attach-alias')
+    await symlink(first, alias, 'junction')
+    const member = header('racing', alias)
+    const h = await harness()
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const left = await h.registry.create(first)
+    const right = await h.registry.create(second)
+    h.setSessions([member])
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const normalize = workspacePaths.realpathNormalize
+    const spy = vi.spyOn(workspacePaths, 'realpathNormalize').mockImplementation(async (path) => {
+      const canonical = await normalize(path)
+      if (path === alias && canonical === first) {
+        entered.resolve(undefined)
+        await release.promise
+      }
+      return canonical
+    })
+    onTestFinished(() => { spy.mockRestore() })
+
+    const attaching = left.attachSession(member.id)
+    await entered.promise
+    await unlink(alias)
+    await symlink(second, alias, 'junction')
+    const concurrent = Promise.allSettled([attaching, right.attachSession(member.id)])
+    release.resolve(undefined)
+    const [winner, duplicate] = await concurrent
+    expect(winner.status).toBe('fulfilled')
+    expect(duplicate.status).toBe('rejected')
+    expect(storedRecord(h.pool, left.id).sessionIds).toEqual([member.id])
+    expect(storedRecord(h.pool, right.id).sessionIds).toEqual([])
+    await h.ctx.fiber.dispose()
+    const restarted = await harness({ pool: h.pool, sessions: [member] })
+    onTestFinished(() => restarted.ctx.fiber.dispose())
+    const owner = restarted.registry.get(left.id)!
+    const rival = restarted.registry.get(right.id)!
+    expect(owner.sessionIds).toEqual([])
+    await expect(rival.attachSession(member.id)).rejects.toThrow('already accounted')
+    await restarted.registry.delete(left.id)
+    await expect(owner.attachSession(member.id)).rejects.toThrow('no longer registered')
+    await rival.attachSession(member.id)
+    expect(storedRecord(h.pool, right.id).sessionIds).toEqual([member.id])
+  })
+
+  it('refreshes live session indexes and prunes a confirmed absent header before rewriting the path', async () => {
     const oldDir = await makeDir('relocate-live-old')
     const newDir = await makeDir('relocate-live-new')
     const canonicalOld = await realpath(oldDir)
     const live = header('live-kept', oldDir)
     const workspaceId = 'relocate-live-ws'
-    // Seed membership that includes a ghost id never present in persistence so
-    // refreshSessionIndex falls through to a failing header read.
     const pool = storedPool(
       [[workspaceId, record(canonicalOld, ['live-kept', 'ghost-missing'])]],
       { initialized: true, workspaceIds: [workspaceId], archivedSessionIds: [], pinnedSessionIds: [] },
@@ -924,7 +1191,6 @@ describe('workspace relocate', () => {
     expect(relocated.path).toBe(await realpath(newDir))
     expect(relocated.sessionIds).toEqual(['live-kept'])
     expect(storedRecord(pool, workspaceId).path).toBe(await realpath(newDir))
-    // Mutate prunes headers that stay invalid after the failed refresh read.
     expect(storedRecord(pool, workspaceId).sessionIds).toEqual(['live-kept'])
   })
 })
@@ -1021,6 +1287,9 @@ describe('header-validated membership projection', () => {
     const workspace = result.registry.get(id)!
     expect(workspace.sessionIds).toEqual(['kept'])
     result.setSessions([header('kept', elsewhere), header('trigger-one', elsewhere)])
+    result.pool.failNextWrites = 1
+    await expect(result.registry.pinSession(brandString<SessionId>('trigger-one'))).rejects.toThrow('injected')
+    expect(workspace.sessionIds).toEqual(['kept'])
     await result.registry.pinSession(brandString<SessionId>('trigger-one'))
     expect(workspace.sessionIds).toEqual([])
     result.setSessions([header('kept', dir), header('trigger-two', elsewhere)])
@@ -1220,6 +1489,20 @@ describe('workspace mutation and status', () => {
 })
 
 describe('registry-global session archive', () => {
+  it('lets a stop provider wait for a newly created Session to join its workspace', async () => {
+    const dir = await makeDir('archive-attach')
+    const archived = header('archived', dir)
+    const created = header('created', dir)
+    const h = await harness({ sessions: [archived] })
+    onTestFinished(() => h.ctx.fiber.dispose())
+    const workspace = h.registry.list()[0]!
+    h.setSessions([archived, created])
+    h.ctx.on('workspace/session-stop', () => workspace.attachSession(created.id))
+    await h.registry.archiveSession(archived.id, { stopActivity: true })
+    expect(storedState(h.pool).archivedSessionIds).toEqual([archived.id])
+    expect(storedRecord(h.pool, workspace.id).sessionIds).toEqual([created.id, archived.id])
+  })
+
   it('archives durably in order, idempotently skips repeats, and leaves accounting untouched', async () => {
     const dir = await makeDir('archive-home')
     const result = await harness({ sessions: [header('kept', dir, 100), header('gone', dir, 200)] })
