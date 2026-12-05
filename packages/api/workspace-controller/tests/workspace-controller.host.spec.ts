@@ -59,7 +59,8 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   roots.push(ctx)
   await ctx.plugin(SessionStore)
   await ctx.plugin(Storage)
-  ctx.storage.backend.register('memory', new MemoryStorageBackend())
+  const backend = new MemoryStorageBackend()
+  ctx.storage.backend.register('memory', backend)
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
@@ -73,7 +74,7 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   } as never)
   new RemoteAccessService(ctx)
   const controller = new WorkspaceController(ctx, options.systemDocuments === true ? {} : { documentsDirectory: root })
-  return { controller, ctx, root, storageDomain }
+  return { controller, ctx, root, storageDomain, pool: backend.pool }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -155,6 +156,74 @@ describe('WorkspaceController commands', () => {
       .rejects.toMatchObject({ code: 'workspace/name-conflict' })
     await expect(controller.delete({ workspaceId: 'missing' as WorkspaceId }))
       .rejects.toMatchObject({ code: 'workspace/not-found' })
+  })
+
+  it('relocates a Workspace and maps missing ids, path conflicts, invalid paths, and Remote failures', async () => {
+    const { controller, ctx, root } = await harness()
+    const first = await controller.create({ path: stageDir(root, 'relocate-first') })
+    const second = await controller.create({ path: stageDir(root, 'relocate-second') })
+    const moved = stageDir(root, 'relocate-moved')
+
+    const relocated = await controller.relocate({
+      workspaceId: first.workspace.workspaceId,
+      path: moved,
+    })
+    expect(relocated.workspace).toMatchObject({
+      workspaceId: first.workspace.workspaceId,
+      path: moved,
+    })
+
+    await expect(controller.relocate({
+      workspaceId: 'missing' as WorkspaceId,
+      path: moved,
+    })).rejects.toMatchObject({
+      code: 'workspace/not-found',
+      details: { workspaceId: 'missing' },
+    })
+
+    await expect(controller.relocate({
+      workspaceId: first.workspace.workspaceId,
+      path: second.workspace.path,
+    })).rejects.toMatchObject({
+      code: 'workspace/path-conflict',
+      details: { path: second.workspace.path, ownerWorkspaceId: second.workspace.workspaceId },
+    })
+
+    const missingPath = join(root, 'relocate-missing')
+    await expect(controller.relocate({
+      workspaceId: first.workspace.workspaceId,
+      path: missingPath,
+    })).rejects.toMatchObject({
+      code: 'workspace/invalid-path',
+      details: { path: missingPath },
+    })
+
+    const remoteFailure = new RemoteError('fixture/failure', 'already mapped', {})
+    const spy = vi.spyOn(ctx.workspaceRegistry, 'relocate').mockRejectedValueOnce(remoteFailure)
+    await expect(controller.relocate({
+      workspaceId: first.workspace.workspaceId,
+      path: moved,
+    })).rejects.toBe(remoteFailure)
+    spy.mockRestore()
+  })
+
+  it('distinguishes an invalid relocation destination from a failed Workspace write', async () => {
+    const { controller, root, pool, ctx } = await harness()
+    const { workspace: { workspaceId, path } } = await controller.create({ path: stageDir(root, 'original') })
+    for (const invalid of ['relative', join(root, 'null\0byte')]) {
+      await expect(controller.relocate({ workspaceId, path: invalid })).rejects.toMatchObject({
+        code: 'workspace/invalid-path', details: { path: invalid },
+      })
+    }
+    const destination = stageDir(root, 'destination')
+    pool.failNextWrites = 1
+    const attempt = controller.relocate({ workspaceId, path: destination })
+    await expect(attempt).rejects.toThrow('injected write failure')
+    await expect(attempt).rejects.not.toBeInstanceOf(RemoteError)
+    expect(ctx.workspaceRegistry.get(workspaceId)?.path).toBe(path)
+    await expect(controller.relocate({ workspaceId, path: destination })).resolves.toMatchObject({
+      workspace: { workspaceId, path: destination },
+    })
   })
 
   it('preserves Remote failures and propagates unexpected registry failures', async () => {
@@ -395,6 +464,11 @@ describe('WorkspaceController follow', () => {
     await controller.rename({ workspaceId: first.workspace.workspaceId, title: 'renamed' })
     await expect(nextFrame(iterator)).resolves.toMatchObject({
       type: 'upsert', workspace: { title: 'renamed' },
+    })
+    const relocatedPath = stageDir(root, 'first-relocated')
+    await controller.relocate({ workspaceId: first.workspace.workspaceId, path: relocatedPath })
+    await expect(nextFrame(iterator)).resolves.toMatchObject({
+      type: 'upsert', workspace: { workspaceId: first.workspace.workspaceId, path: relocatedPath },
     })
 
     const second = await controller.create({ path: stageDir(root, 'second') })

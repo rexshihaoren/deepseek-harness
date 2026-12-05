@@ -36,10 +36,14 @@ interface Workspace {
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
-   * time (trailing slashes, `..`, and symlinks all resolved). Never rewritten
-   * afterwards, even when the directory disappears (see {@link status}).
+   * or the last `WorkspaceRegistry.relocate`. Trailing slashes, `..`, and
+   * symlinks are resolved. A missing directory does not rewrite the path by
+   * itself (see {@link status}); only registry relocation changes it.
    */
   readonly path: string
+
+  /** Canonical roots displaced by relocation, excluding the current path. */
+  readonly previousPaths: readonly string[]
 
   /** Display title. Defaults to the final path segment, or a filesystem root's own spelling; duplicates are allowed. */
   readonly title: string
@@ -51,15 +55,13 @@ interface Workspace {
   readonly updatedAt: string
 
   /**
-   * Header-validated sessions in manually owned order: a new session is
-   * prepended at attach, explicit reordering goes through
-   * `insertSessionBefore`, and activity never reorders. The durable candidate
-   * account is filtered synchronously: missing headers, invalid cwd values,
-   * and canonical cwd mismatches are never returned. A fully qualified cwd
-   * whose realpath or directory stat fails with ENOENT preserves an existing
-   * candidate, including a dangling symlink; other filesystem failures do not.
-   * A subsequent mutation prunes filtered candidates, not missing-directory
-   * candidates. This does not admit new sessions or recreate directories.
+   * Header-validated sessions in manual order. Attachment prepends; activity
+   * never reorders. A recorded cwd naming a displaced root retains membership
+   * even when a file or another directory now occupies that path. Otherwise
+   * the cwd must resolve to a current or prior root, or be fully qualified and
+   * missing (ENOENT). Missing headers and other mismatches are filtered and
+   * pruned on the next accepted mutation. Relocation aborts on inspection or
+   * storage failures without publishing a partial refresh.
    */
   readonly sessionIds: readonly SessionId[]
 
@@ -79,11 +81,11 @@ interface Workspace {
   /**
    * Prepend a session to this workspace's candidate account. An already
    * accounted id resolves without writing, aside from the durable
-   * filtered-candidate prune every accepted mutation performs. A new id's
-   * live or persisted
-   * header cwd must resolve to an existing directory equal to {@link path};
-   * unknown ids, missing or invalid cwd values, and mismatches reject without
-   * writing.
+   * filtered-candidate prune every accepted mutation performs. A new id must
+   * not appear on another workspace's durable account, even if filtered from
+   * its projection. The live or persisted header cwd must resolve to an
+   * existing directory equal to {@link path}. A missing header, invalid cwd,
+   * path mismatch, or competing owner rejects without writing.
    * @param sessionId - The session to record.
    * @returns resolution after durability.
    */
@@ -95,8 +97,7 @@ interface Workspace {
    * end. Only the moved id changes position. A session or anchor absent from
    * the account rejects without writing; a move to the current position
    * resolves without writing, aside from the durable filtered-candidate
-   * prune every accepted mutation performs; decided on the domain write
-   * chain.
+   * prune every accepted mutation performs.
    * @param sessionId - The accounted session to move.
    * @param beforeSessionId - Accounted anchor to insert before; omitted appends.
    * @returns resolution after durability.
@@ -106,8 +107,8 @@ interface Workspace {
   /**
    * Remove a session from this workspace's account. Idempotent: an id not on
    * the account resolves without writing, aside from the durable
-   * filtered-candidate prune every accepted mutation performs; decided on
-   * the domain write chain like attach. Never touches the session's own stored log.
+   * filtered-candidate prune every accepted mutation performs. Never touches
+   * the session's own stored log.
    * @param sessionId - The session to remove.
    * @returns resolution after durability.
    */
@@ -382,6 +383,15 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('rename') rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue>
 
 /**
+ * Point one Workspace at another existing directory after the project folder moved.
+ * Accounted Sessions retain membership across relocations, and the working-directory
+ * service recovers missing directories to the relocated path via `working-directory/recover`.
+ * @param request - Workspace identity and new directory path.
+ * @returns the updated Workspace projection.
+ */
+@Remote('relocate') relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue>
+
+/**
  * Remove one Workspace registration while retaining files and Sessions.
  * @param request - Workspace identity to remove.
  * @returns deletion confirmation.
@@ -594,6 +604,20 @@ list(): Workspace[]
  * @returns `true` when a record was deleted, `false` when it was unknown.
  */
 delete(id: WorkspaceId): Promise<boolean>
+
+/**
+ * Move one Workspace's stored directory to another existing path. Rejects
+ * with {@link WorkspaceNotFoundError} when the id is unknown,
+ * {@link WorkspacePathConflictError} when another Workspace already owns
+ * the canonical path, or {@link WorkspaceInvalidPathError} when the path is not an existing
+ * directory. The prior canonical path is retained on the record so already
+ * accounted Sessions keep membership even if the old directory still exists
+ * or reappears later.
+ * @param id - Workspace registration to rewrite.
+ * @param path - Existing directory in a fully qualified path spelling.
+ * @returns the relocated Workspace.
+ */
+relocate(id: WorkspaceId, path: string): Promise<Workspace>
 
 /**
  * Move one workspace within the durable display order, DOM-insertBefore-like.

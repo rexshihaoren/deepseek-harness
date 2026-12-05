@@ -15,6 +15,7 @@ describe('Client Cordis inspect catalog', () => {
       .toEqual([
         'create(input: { path: string }): Promise<WorkspaceView>',
         'rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>',
+        'relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView>',
         'delete(workspaceId: WorkspaceId): Promise<void>',
         'archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>',
         'unarchiveSession(sessionId: SessionId): Promise<void>',

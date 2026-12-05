@@ -15,6 +15,7 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -75,6 +76,8 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     Promise.resolve(remoteOk({ workspace: workspace(request.path.split('/').pop() ?? 'workspace'), created: true }))
   onRename: (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>> = request =>
     Promise.resolve(remoteOk({ workspace: { ...workspace(String(request.workspaceId)), title: request.title } }))
+  onRelocate: (request: WorkspaceRelocateRequest) => Promise<RemoteResult<WorkspaceValue>> = request =>
+    Promise.resolve(remoteOk({ workspace: { ...workspace(String(request.workspaceId)), path: request.path } }))
   onDelete: (_request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>> = () =>
     Promise.resolve(remoteOk({ deleted: true }))
   onInsertBefore: (
@@ -111,6 +114,11 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
   rename(request: WorkspaceRenameRequest): Promise<RemoteResult<WorkspaceValue>> {
     this.record('rename', request)
     return this.onRename(request)
+  }
+
+  relocate(request: WorkspaceRelocateRequest): Promise<RemoteResult<WorkspaceValue>> {
+    this.record('relocate', request)
+    return this.onRelocate(request)
   }
 
   delete(request: WorkspaceDeleteRequest): Promise<RemoteResult<WorkspaceDeleteValue>> {
@@ -329,6 +337,19 @@ describe('ClientWorkspaceModel', () => {
     remote.onRename = () => Promise.resolve(workspaceError(new RemoteError('workspace/not-found', 'gone', { workspaceId: wid('one') })))
     await expect(model.rename(wid('one'), 'ignored')).resolves.toMatchObject({ ok: false })
     expect(model.getSnapshot().items[0]?.title).toBe('one')
+
+    remote.onRelocate = () => Promise.resolve(workspaceError(
+      new RemoteError('workspace/path-conflict', 'occupied', { path: '/w/two', ownerWorkspaceId: wid('two') }),
+    ))
+    await expect(model.relocate(wid('one'), '/w/two')).resolves.toMatchObject({ ok: false })
+    expect(model.getSnapshot().items[0]?.path).toBe('/w/one')
+
+    remote.onRelocate = request => Promise.resolve(remoteOk({
+      workspace: { ...workspace('one', [sid('first'), sid('second')], '2026-02-01T00:00:00.000Z'), path: request.path },
+    }))
+    await expect(model.relocate(wid('one'), '/w/moved')).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().items[0]?.path).toBe('/w/moved')
+    expect(remote.calls).toContainEqual({ method: 'relocate', request: { workspaceId: 'one', path: '/w/moved' } })
 
     remote.onDelete = () => Promise.resolve(workspaceError(new RemoteError('workspace/not-found', 'gone', { workspaceId: wid('one') })))
     await expect(model.delete(wid('one'))).resolves.toMatchObject({ ok: false })

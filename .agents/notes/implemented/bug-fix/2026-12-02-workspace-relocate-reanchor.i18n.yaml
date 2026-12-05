@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-02-workspace-relocate-reanchor.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-02-workspace-relocate-reanchor.md
+/agent-note-workspace-relocate-after-directory-moves:
+  en: 99d6ff19e16f9062
+  zh: 2056149a9ecea0ed
+/agent-note-workspace-relocate-after-directory-moves/problem:
+  en: c53daafc692b1e51
+  zh: ee4918daee5b36a1
+/agent-note-workspace-relocate-after-directory-moves/decision:
+  en: 690f1c77659b41a9
+  zh: 1b70f3f4d9433f84
+/agent-note-workspace-relocate-after-directory-moves/alternatives-considered:
+  en: faf7b7ea3268753e
+  zh: 03b3fb3bbb440c87
+/agent-note-workspace-relocate-after-directory-moves/consequences:
+  en: 0bf6537d870b4a40
+  zh: 0498d4d6ffd4368e

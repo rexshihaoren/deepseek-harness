@@ -105,6 +105,19 @@ export class TestWorkspaces implements IWorkspaces {
   }
 
   /**
+   * Relocate a Workspace (recorded). The default echoes a minimal view.
+   * @param workspaceId - target workspace.
+   * @param path - existing absolute directory.
+   * @returns the updated view.
+   */
+  async relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView> {
+    this.calls.push({ method: 'relocate', args: [workspaceId, path] })
+    const stub = this.stubs.get('relocate')
+    if (stub !== undefined) return await (stub(workspaceId, path) as Promise<WorkspaceView>)
+    return { workspaceId, title: path, path, sessionIds: [], createdAt: '', updatedAt: '' }
+  }
+
+  /**
    * Delete a Workspace (recorded; default no-op).
    * @param workspaceId - target workspace.
    */

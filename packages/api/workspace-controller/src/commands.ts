@@ -7,8 +7,11 @@ import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   WorkspaceActiveSessionError,
   WorkspaceArchivedSessionPinError,
+  WorkspaceInvalidPathError,
   WorkspaceMoveInvalidError,
+  WorkspaceNotFoundError,
   WorkspaceOrderInvalidError,
+  WorkspacePathConflictError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -25,6 +28,7 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -88,6 +92,36 @@ export class WorkspaceCommands {
         await workspace.setTitle(title)
       }
       return { workspace: workspaceView(workspace) }
+    })
+  }
+
+  /**
+   * Point one Workspace at another existing directory.
+   * @param request - Workspace identity and new directory path.
+   * @returns the updated Workspace projection.
+   */
+  relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue> {
+    return this.enqueue(async () => {
+      try {
+        const workspace = await this.ctx.workspaceRegistry.relocate(request.workspaceId, request.path)
+        return { workspace: workspaceView(workspace) }
+      } catch (error) {
+        if (error instanceof WorkspaceNotFoundError) {
+          throw workspaceNotFound(request.workspaceId)
+        }
+        if (error instanceof WorkspacePathConflictError) {
+          throw new RemoteError(
+            'workspace/path-conflict',
+            error.message,
+            { path: error.path, ownerWorkspaceId: error.ownerId },
+            { cause: error },
+          )
+        }
+        if (error instanceof WorkspaceInvalidPathError) {
+          throw new RemoteError('workspace/invalid-path', error.message, { path: error.path }, { cause: error })
+        }
+        throw error
+      }
     })
   }
 

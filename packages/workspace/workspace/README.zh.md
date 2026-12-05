@@ -50,12 +50,13 @@ kind: "package-reference"
 
 ### 创建与排序项目
 
-从任何已存在的绝对目录路径创建项目：`C:\` 等文件系统根目录和普通目录都有效。相对路径、`C:work` 等 Windows 盘符相对路径、不存在的路径和文件都会被拒绝，且不会创建项目；为已有项目的目录再次创建会原样返回现有项目。你可以随时重命名项目，并把它移动到列表中的任意位置：
+从任何已存在的绝对目录路径创建项目：`C:\` 等文件系统根目录和普通目录都有效。相对路径、`C:work` 等 Windows 盘符相对路径、不存在的路径和文件都会被拒绝，且不会创建项目；为已有项目的目录再次创建会原样返回现有项目。你可以随时重命名项目，在目录已于磁盘上移动时搬迁它，并把它移动到列表中的任意位置：
 
 ```text
 // Host consumer code, after the composition above is loaded:
 const project = await ctx.workspaceRegistry.create('/path/to/dir', 'My Project')
 await project.setTitle('Renamed')
+await ctx.workspaceRegistry.relocate(project.id, '/path/to/moved-dir')
 ctx.workspaceRegistry.list() // shows the project, newest first
 ```
 
@@ -70,7 +71,7 @@ ctx.workspaceRegistry.list() // shows the project, newest first
 
 ### 将会话归入项目
 
-会话加入它运行目录所在的项目：在项目目录中创建会话，它就会出现在该项目下，新到旧排列。一个会话只能属于一个项目。新会话必须记录可解析为项目目录的工作目录。已记账会话的完整绝对路径缺失时（包括悬空符号链接），仍保留原项目与顺序；重命名或排序项目不会移除该归属。头部缺失、无效记录路径、现存但不匹配的目录，以及 ENOENT 以外的文件系统错误仍会被排除。保留归属不会重建目录，也不放宽新会话挂接要求，因此目录缺失时 Fork 仍可能挂接失败。
+只有当新会话记录的目录可解析为项目当前目录时，项目才会接纳该会话。新会话排在最前。搬迁项目会保留其会话及顺序；只要原项目仍记录着这些会话的 id，复用旧目录的项目就不能接纳它们。对已归入项目的会话，只要其记录的路径等于保留的历史规范路径、解析为当前或历史目录，或者是已不存在的完整绝对路径（包括悬空符号链接），它就仍属于该项目。缺少会话头、路径无效或目录无关都不能建立成员关系。在已搬迁项目中 Fork 会话时，子会话记录项目当前路径，不会重新创建旧目录。
 
 ### 隐藏、恢复会话与移除项目
 
@@ -94,12 +95,12 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 - **成员资格以已记录的归属为起点。** 头部索引校验有序的 `sessionIds`；目录缺失的候选保留归属，其他无效候选在读取时过滤，并在下一次变更时剪除。`getSessionHeaders()` 按相同顺序返回 `sessionIds` 的已索引 header，不做持久化 I/O。历史引导使用的严格规范路径索引只包含现存目录。
 - **仅读取头部。** 引导与 attach 校验只读取 `SessionHeader` 字段；事件正文绝不加载。
 - **两次写入的变更带显式标记。** 创建与删除在记录/顺序对可能分叉之前先持久化 `pendingMutation` 标记，因此启动只补全被中断的操作，未标记的分叉作为损坏明确报错。
-- **串行化写入。** 注册表操作跑在同一条操作链上；实体变更通过领域写链上的 `table.update` 执行，写入 `updatedAt`，并在其所在的链位置决定成员资格。
+- **成员关系串行写入。** Workspace 登记、搬迁和实体变更共用成员关系队列。挂接会话时检查所有持久记录，包括已被过滤的候选会话。归档回调在此队列之外运行，以便提供方能完成会话挂接。
 
 <a id="api-behavior"></a>
 ### API 行为
 
-该 API 由两个对象负责：`WorkspaceRegistry` 创建、排序与删除项目，管理会话记账，并置顶、取消置顶、归档或恢复会话；`Workspace` 实体暴露显示标题、目录状态与会话投影。置顶要求会话已知且未归档；归档在同一次持久化写入中清除置顶，恢复会话不会恢复置顶。各方法的精确约定见 [src/index.ts](src/index.ts) 与 [src/entity.ts](src/entity.ts)。
+该 API 由两个对象负责：`WorkspaceRegistry` 创建、搬迁、排序与删除项目，管理会话记账，并置顶、取消置顶、归档或恢复会话；`Workspace` 实体暴露显示标题、目录状态与会话投影。`relocate(id, path)` 在注册表的串行操作队列内运行，规范化现存目录，对未知 id 抛出 `WorkspaceNotFoundError`、对已被占用的目标路径抛出 `WorkspacePathConflictError`，并把被替换的规范路径追加到记录的 `previousPaths`，使已记账会话在旧目录仍存在或之后重建时也能保留成员资格。置顶要求会话已知且未归档；归档在同一次持久化写入中清除置顶，恢复会话不会恢复置顶。各方法的精确约定见 [src/index.ts](src/index.ts) 与 [src/entity.ts](src/entity.ts)。
 
 归档准入是本包声明并派发的两个宿主事件之上的能力接缝：`workspace/session-activity`（waterfall）向已组合的提供方询问某会话还有什么在跑，`workspace/session-stop`（parallel）请它们停止这些工作。`archiveSession(sessionId)` 只询问一次活动 waterfall，对非空答案以 `WorkspaceActiveSessionError` 拒绝，其 `activity` 按族列出各项——键由各提供方自己合并进本包留空的 `SessionActivityKindMap`；`archiveSession(sessionId, { stopActivity: true })` 跳过活动检查，先写入归档，再派发停止事件，因此持久化的归档集合已经拦住停止所引发的每一次唤醒；提供方抛错只记日志，归档保留。调用在每个提供方的停止请求都已发出后返回，被停止的工作自行收敛。两种询问都在存在性检查之后进行，对已归档 id 从不发生。随附的提供方是 Agent 注册表（运行中的回合）、任务注册表接缝（所属任务）、Subagent runtime（运行中的子孙）与 Schedule 插件（活跃提醒）；没有提供方的组合可自由归档。
 
@@ -110,7 +111,8 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`WorkspaceRegistry` 服务、头部索引、引导、操作串行化 |
-| [`src/entity.ts`](src/entity.ts) | 包私有 `Workspace` 实现及其唯一的 `mutate` 写入路径 |
+| [`src/entity.ts`](src/entity.ts) | 更新 Workspace 记录并按顺序投影会话成员 |
+| [`src/membership.ts`](src/membership.ts) | 检查会话头并判断候选会话的成员资格 |
 | [`src/spec.ts`](src/spec.ts) | 领域声明：记录 schema、注册表状态、`defineDomain` 规范 |
 | [`src/types.ts`](src/types.ts) | 公开 `Workspace` 接口与 `WorkspaceId` 品牌 |
 | [`src/paths.ts`](src/paths.ts) | `realpath` 唯一性规范 |
@@ -124,6 +126,8 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 启动时，注册表打开领域、若存在标记则补全被标记的变更、校验已存状态——重复路径、重复会话记账与顺序漂移都会明确报错——并在尚未初始化时先凭持久化头部引导历史、最后写入已初始化标记，因此被中断的引导可以安全恢复。全新空注册表一旦初始化即成为正式状态，绝不会再次引导。
 
 ### 失败与恢复
+
+搬迁只在记录写入成功后才一起发布刷新的会话头和新路径。确认缺少会话头的成员会被移除。读取会话头失败或记录写入失败时，原路径、会话归属记录和已索引的会话头均保持不变；重启时会根据届时可用的会话头与目录重新校验未变更的记录。
 
 创建或删除的第二次写入失败时，缓存与先前顺序会回滚；当操作与回滚都失败时，持久标记仍指明被中断的操作，下一次启动会补全或回滚它。已提交的删除即使标记清理失败仍报告成功，下一次启动会幂等地清除该标记。
 

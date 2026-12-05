@@ -6,7 +6,7 @@ A Session's active directory is owned by [`dsh-working-directory`](../../package
 
 ## Directory selection
 
-`ctx.workingDirectory.get(session)` reads the logged value. `ensure(agent)` validates it and restores the original project when the directory disappeared. `set(agent, path)` validates and records a move that a Host operation chose, such as worktree creation, the forge panel, or an SDK request; the model has no tool that moves the directory. Sessions without a header directory use the configured runtime fallback; an unavailable fallback produces an error.
+`ctx.workingDirectory.get(session)` reads the logged value. `ensure(agent)` validates it before a turn. In an explicitly relocated Workspace, the current root replaces a displaced root even if the displaced directory still exists; an independently selected, existing worktree remains active. If the active directory is unavailable, the service tries the original project, subject to the same relocation rule, then `working-directory/recover` candidates. `resolveDirectory(header, recorded, signal)` applies the same selection without changing the log, so cold skill catalogs and file views follow the relocation before the next turn. Only a Host operation can call `set(agent, path)` to select a directory. Sessions without a header directory use the configured runtime fallback.
 
 `get` is the one read of a Session's directory: relative paths resolve from it, and it is the workspace root for everything that follows the Session's checkout. Every change the service records is a `workspace-root/change`. A log written while the model could move the directory holds `working-directory/change` events, which have no writer now. The service ignores them: such a Session resumes in its original project, or in the directory of its last `workspace-root/change`, and the next request's context reports the directory.
 
@@ -43,15 +43,31 @@ A Session works in one directory. Relative paths resolve from it, and it is the 
 get(session: Session): string
 
 /**
- * Validate the current directory and restore the original project when it disappeared.
+ * Keep the recorded directory if usable. A relocated Workspace replaces its
+ * former roots, not an independent Session directory such as a worktree.
+ * If the directory is missing, try the project root (relocated when applicable)
+ * and then `working-directory/recover` candidates.
  * @param agent - live or unpublished Agent owning the Session.
  * @param signal - cancellation for filesystem inspection.
  * @returns the existing directory; recovery is committed before fulfillment. A notice failure is
  * warned without reverting the committed state.
- * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also
- *   unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.
+ * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when no eligible directory
+ *   exists or the service is disposed. Filesystem faults, cancellation, and listener failures propagate.
  */
 ensure(agent: Agent, signal?: AbortSignal): Promise<string>
+
+/**
+ * Select the same directory as {@link ensure} for read-only inspection without
+ * committing a change or queuing a notice.
+ * @param header - immutable Session header.
+ * @param recorded - last projected working directory, when known.
+ * @param signal - cancellation for filesystem inspection.
+ * @returns the selected directory. If none exists, returns the relocated Workspace's
+ *   current path, or `recorded ?? header.cwd ?? this.defaultDirectory` without relocation.
+ * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` instead of returning
+ *   a relocated path that now points back to a former root.
+ */
+async resolveDirectory( header: SessionHeader, recorded?: string | null, signal?: AbortSignal, ): Promise<string>
 
 /**
  * Move one Session's directory to `path`. Existing processes keep their directories. Callers are
@@ -69,7 +85,7 @@ ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>
 ```
 
-Types: [Agent](core.md) · [Session](session.md)
+Types: [Agent](core.md) · [Session](session.md) · [SessionHeader](persistence.md)
 
 Source: [`packages/session/working-directory/src/index.ts`](../../packages/session/working-directory/src/index.ts)
 
@@ -98,6 +114,30 @@ Coordinate directory validation and publication with a resource operation on the
 ```
 
 Types: [Agent](core.md)
+
+Source: [`packages/session/working-directory/src/index.ts`](../../packages/session/working-directory/src/index.ts)
+
+<a id="working-directoryrecover--waterfall"></a>
+
+#### `working-directory/recover` — waterfall
+
+Supply fallback directories when neither the recorded directory nor the project root is usable. A listener prepends absolute paths to the result of `next()`, which defaults to the owning Workspace's path or an empty list. The first existing candidate wins, excluding former roots of that Workspace. A rejection fails recovery without changing the Session.
+
+```ts cordis-catalog
+/**
+ * Supply fallback directories when neither the recorded directory nor the
+ * project root is usable. A listener prepends absolute paths to the result
+ * of `next()`, which defaults to the owning Workspace's path or an empty
+ * list. The first existing candidate wins, excluding former roots of that
+ * Workspace. A rejection fails recovery without changing the Session.
+ * @param request - Session identity, immutable header, unavailable current directory, and cancellation.
+ * @param next - delegate to the remaining recovery providers.
+ * @mode waterfall
+ */
+'working-directory/recover'( request: { sessionId: SessionId; header: SessionHeader; current: string; signal: AbortSignal }, next: () => Promise<readonly string[]>, ): Promise<readonly string[]>
+```
+
+Types: [SessionHeader](persistence.md) · [SessionId](core.md)
 
 Source: [`packages/session/working-directory/src/index.ts`](../../packages/session/working-directory/src/index.ts)
 <!-- END GENERATED cordis-surface -->

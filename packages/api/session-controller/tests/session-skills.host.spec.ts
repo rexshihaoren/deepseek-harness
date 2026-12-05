@@ -1,11 +1,21 @@
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import SessionStore, { SESSION_FORMAT_VERSION, type SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-skill'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import WorkingDirectoryService from '@deepseek-ai/dsh-working-directory'
+import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionSkillCatalog } from '../src/skill-catalog.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -91,6 +101,76 @@ describe('SessionSkillCatalog', () => {
     expect(ensureDirectory).not.toHaveBeenCalled()
     expect(ctx.agents.list()).toEqual([])
     expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', scope: undefined })
+  })
+
+  it('recovers a cold Session directory through resolveDirectory without activating an Agent', async () => {
+    const ctx = await context()
+    try {
+      const sessionId = brandString<SessionId>('cold-relocated-skills')
+      const observed = observation(sessionId, { cwd: '/moved/old', workingDirectory: '/moved/old' })
+      ctx.provide('sessionQuery', { observeSession: () => Promise.resolve(observed) } as never)
+      const resolveDirectory = vi.spyOn(ctx.workingDirectory, 'resolveDirectory').mockResolvedValue('/moved/new')
+      const ensure = vi.spyOn(ctx.workingDirectory, 'ensure')
+      const list = vi.fn(() => Promise.resolve([]))
+      ctx.provide('skills', { list } as never)
+      const signal = new AbortController().signal
+
+      await expect(new SessionSkillCatalog(ctx).list({ sessionId }, signal)).resolves.toEqual({ skills: [] })
+      expect(resolveDirectory).toHaveBeenCalledWith(observed.header, '/moved/old', signal)
+      expect(ensure).not.toHaveBeenCalled()
+      expect(list).toHaveBeenCalledWith({ cwd: '/moved/new', scope: undefined })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('lists skills from the relocated Workspace before a live Session commits the move', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-skills-relocate-'))
+    const storeRoot = join(root, 'store')
+    const oldDir = join(root, 'old')
+    const newDir = join(root, 'new')
+    await mkdir(storeRoot, { recursive: true })
+    await mkdir(oldDir, { recursive: true })
+    await mkdir(newDir, { recursive: true })
+    const canonicalNew = await realpath(newDir)
+
+    const ctx = new Context()
+    try {
+      await ctx.plugin(LocalFileSystem)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SystemPrompt, { personaPrefix: '' })
+      await ctx.plugin(AgentRegistry)
+      await ctx.plugin(WorkingDirectoryService, { defaultDirectory: root })
+      ctx.provide('sessionPersistence', { list: () => Promise.resolve([]) } as never)
+      await ctx.plugin(Storage)
+      await ctx.plugin(StorageJson, { root: storeRoot })
+      await ctx.plugin(StorageDomain, { backend: 'json' })
+      await ctx.plugin(WorkspaceRegistry)
+
+      const workspace = await ctx.workspaceRegistry.create(oldDir)
+      const sessionId = brandString<SessionId>('real-relocated-session')
+      const session = ctx.sessions.create(sessionId, { meta: { cwd: oldDir } })
+      await workspace.attachSession(sessionId)
+      await ctx.workspaceRegistry.relocate(workspace.id, newDir)
+
+      const observed = observation(sessionId, { cwd: oldDir, workingDirectory: oldDir })
+      ctx.provide('sessionQuery', { observeSession: () => Promise.resolve(observed) } as never)
+      const list = vi.fn(() => Promise.resolve([]))
+      ctx.provide('skills', { list } as never)
+
+      await expect(new SessionSkillCatalog(ctx).list({ sessionId }, new AbortController().signal))
+        .resolves.toEqual({ skills: [] })
+      expect(list).toHaveBeenCalledWith({ cwd: canonicalNew, scope: undefined })
+      expect(session.snapshotEvents().filter(event => event.type === 'workspace-root/change')).toEqual([])
+
+      const agent = { id: sessionId, session, status: 'idle', ctx, inject: vi.fn() } as never
+      await expect(ctx.workingDirectory.ensure(agent, new AbortController().signal)).resolves.toBe(canonicalNew)
+      expect(ctx.workingDirectory.get(session)).toBe(canonicalNew)
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it.each([

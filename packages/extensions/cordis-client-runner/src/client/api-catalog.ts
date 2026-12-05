@@ -412,6 +412,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the renamed Workspace.',
       },
       {
+        signature: 'relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView>',
+        description: 'Point a Workspace at another existing directory after the project folder moved.',
+        parameters: [{ name: 'workspaceId', description: 'target Workspace.' }, { name: 'path', description: 'existing absolute directory.' }],
+        returns: 'the relocated Workspace.',
+      },
+      {
         signature: 'delete(workspaceId: WorkspaceId): Promise<void>',
         description: 'Delete a Workspace registration without deleting Sessions or files.',
         parameters: [{ name: 'workspaceId', description: 'target Workspace.' }],

@@ -1,6 +1,9 @@
 /** Session Controller fork boundaries, lineage, and inherited model routing. */
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -13,9 +16,13 @@ import SessionStore, { TOOL_OUTCOME_UNKNOWN, SESSION_FORMAT_VERSION, SessionLogO
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionPersistenceRevision, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import WorkspaceRegistry, { type Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   createSessionTestRemote, installSessionReadTestServices, testSessionPersistence,
 } from './test-remote.ts'
@@ -773,5 +780,44 @@ describe('sessions.fork', () => {
     expect(child.model.current()).toEqual({
       provider: 'inherited-provider', model: 'inherited-model', reasoningEffort: 'high',
     })
+  })
+
+  it('reanchors a fork with an inherited directory event without rewriting the parent prefix', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-fork-relocate-'))
+    const ctx = new Context()
+    onTestFinished(async () => {
+      try { await ctx.fiber.dispose() } finally { await rm(root, { recursive: true, force: true }) }
+    })
+    const oldDir = join(root, 'old')
+    const newDir = join(root, 'new')
+    await mkdir(oldDir)
+    await mkdir(newDir)
+    const canonicalNew = await realpath(newDir)
+    await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+    await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' })
+    const harness = await mountAgentLoopTestHarness(ctx)
+    await installSessionReadTestServices(ctx)
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: join(root, 'store') })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    await ctx.plugin(WorkspaceRegistry)
+    const workspace = await ctx.workspaceRegistry.create(oldDir)
+    const { session: source } = await harness.create(sid('relocated-source'), {}, { cwd: workspace.path })
+    source.append('workspace-root/change', { cwd: workspace.path })
+    source.append('turn/start', { turn: 1 })
+    source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const prefix = source.snapshotEvents()
+    await workspace.attachSession(source.id)
+
+    await ctx.workspaceRegistry.relocate(workspace.id, newDir)
+    const response = await (await remote(ctx)).fork({ sessionId: source.id })
+    if (!response.ok) throw response.error
+    const child = ctx.agents.get(response.value.sessionId)!
+    expect(workspace.sessionIds).toEqual([child.id, source.id])
+    expect(child.session.header.cwd).toBe(canonicalNew)
+    await expect(ctx.workingDirectory.ensure(child)).resolves.toBe(canonicalNew)
+    expect(ctx.workingDirectory.get(child.session)).toBe(canonicalNew)
+    expect(child.session.snapshotEvents().slice(0, child.session.inheritedEventCount)).toEqual(prefix)
+    expect(source.snapshotEvents()).toEqual(prefix)
   })
 })

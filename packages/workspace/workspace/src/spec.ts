@@ -17,12 +17,15 @@ const workspaceId = z.string().transform(value => value as WorkspaceId)
 const sessionId = z.string().transform(value => brandString<SessionId>(value))
 
 /**
- * Durable shape of one workspace record. `path` is the `fs.realpath` canon
- * stamped at create; `sessionIds` is the ordered ownership account (array
- * order is display order); timestamps are ISO-8601 strings.
+ * Durable shape of one workspace record. `path` is the current `fs.realpath`
+ * canon; `previousPaths` retains prior canonical paths after relocations so
+ * accounted sessions keep membership even when an old directory still exists
+ * or reappears; `sessionIds` is the ordered ownership account (array order is
+ * display order); timestamps are ISO-8601 strings.
  */
 export const workspaceRecord = z.object({
   path: z.string(),
+  previousPaths: z.array(z.string()).optional(),
   title: z.string(),
   sessionIds: z.array(sessionId),
   createdAt: z.string(),
