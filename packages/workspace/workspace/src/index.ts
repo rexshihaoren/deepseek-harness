@@ -16,7 +16,7 @@ import { WorkspaceEntity } from './entity.ts'
 import type { WorkspaceEntityHost } from './entity.ts'
 
 export { WorkspaceMoveInvalidError } from './entity.ts'
-import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath, realpathNormalize } from './paths.ts'
+import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath, realpathNormalize, relocationDirectory } from './paths.ts'
 import { workspaceDomainSpec } from './spec.ts'
 import type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
 import type { SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
@@ -26,7 +26,7 @@ export type {
 } from './types.ts'
 export { workspaceDomainState, workspaceRecord, workspaceDomainSpec } from './spec.ts'
 export type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
-export { realpathNormalize } from './paths.ts'
+export { realpathNormalize, WorkspaceInvalidPathError } from './paths.ts'
 
 /** Identifies one workspace record (see `src/types.ts` for the brand rationale). */
 export type WorkspaceId = WorkspaceIdBrand
@@ -392,7 +392,7 @@ export class WorkspaceRegistry extends Service {
    * Move one Workspace's stored directory to another existing path. Rejects
    * with {@link WorkspaceNotFoundError} when the id is unknown,
    * {@link WorkspacePathConflictError} when another Workspace already owns
-   * the canonical path, or a filesystem error when the path is not an existing
+   * the canonical path, or {@link WorkspaceInvalidPathError} when the path is not an existing
    * directory. The prior canonical path is retained on the record so already
    * accounted Sessions keep membership even if the old directory still exists
    * or reappears later.
@@ -404,10 +404,7 @@ export class WorkspaceRegistry extends Service {
     return this.enqueueOperation(async () => {
       const entity = this.entities.get(id)
       if (entity === undefined) throw new WorkspaceNotFoundError(id)
-      const canonical = await realpathNormalize(path)
-      if (!(await stat(canonical)).isDirectory()) {
-        throw new Error(`cannot relocate workspace '${id}' to '${canonical}': path is not a directory`)
-      }
+      const canonical = await relocationDirectory(path)
       for (const other of this.entities.values()) {
         if (other.id !== id && other.path === canonical) {
           throw new WorkspacePathConflictError(id, canonical, other.id)

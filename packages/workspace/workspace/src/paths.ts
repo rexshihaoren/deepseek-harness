@@ -3,8 +3,25 @@
  * @module @deepseek-ai/dsh-workspace/src/paths
  */
 
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
+
+const INVALID_DESTINATION_CODES: ReadonlySet<NodeJS.ErrnoException['code']> = new Set([
+  'ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG', 'EINVAL',
+])
+
+/** A relocation destination does not name an existing, fully qualified directory. */
+export class WorkspaceInvalidPathError extends Error {
+  /**
+   * @param path - Destination supplied by the caller.
+   * @param reason - Why the path cannot designate a directory.
+   * @param options - Original filesystem failure, when available.
+   */
+  constructor(readonly path: string, reason: string, options?: ErrorOptions) {
+    super(`invalid Workspace path '${path}': ${reason}`, options)
+    this.name = 'WorkspaceInvalidPathError'
+  }
+}
 
 /**
  * Check whether a path names one fixed Host location without process cwd or
@@ -54,4 +71,25 @@ export async function realpathNormalize(path: string): Promise<string> {
     throw new TypeError(`Workspace path is not fully qualified: '${path}'`)
   }
   return await realpath(path)
+}
+
+/**
+ * Validate a relocation destination without treating access or I/O failures as invalid input.
+ * @param path - Destination supplied by the caller.
+ * @returns the canonical existing directory.
+ */
+export async function relocationDirectory(path: string): Promise<string> {
+  if (!fullyQualifiedWorkspacePath(path)) throw new WorkspaceInvalidPathError(path, 'path is not fully qualified')
+  if (path.includes('\0')) throw new WorkspaceInvalidPathError(path, 'path contains a null byte')
+  try {
+    const canonical = await realpath(path)
+    if ((await stat(canonical)).isDirectory()) return canonical
+  } catch (error) {
+    const cause = error as NodeJS.ErrnoException
+    if (INVALID_DESTINATION_CODES.has(cause.code)) {
+      throw new WorkspaceInvalidPathError(path, cause.message, { cause })
+    }
+    throw error
+  }
+  throw new WorkspaceInvalidPathError(path, 'path is not a directory')
 }

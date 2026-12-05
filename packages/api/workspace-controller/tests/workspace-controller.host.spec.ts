@@ -59,7 +59,8 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   roots.push(ctx)
   await ctx.plugin(SessionStore)
   await ctx.plugin(Storage)
-  ctx.storage.backend.register('memory', new MemoryStorageBackend())
+  const backend = new MemoryStorageBackend()
+  ctx.storage.backend.register('memory', backend)
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
@@ -73,7 +74,7 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   } as never)
   new RemoteAccessService(ctx)
   const controller = new WorkspaceController(ctx, options.systemDocuments === true ? {} : { documentsDirectory: root })
-  return { controller, ctx, root, storageDomain }
+  return { controller, ctx, root, storageDomain, pool: backend.pool }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -204,6 +205,25 @@ describe('WorkspaceController commands', () => {
       path: moved,
     })).rejects.toBe(remoteFailure)
     spy.mockRestore()
+  })
+
+  it('distinguishes an invalid relocation destination from a failed Workspace write', async () => {
+    const { controller, root, pool, ctx } = await harness()
+    const { workspace: { workspaceId, path } } = await controller.create({ path: stageDir(root, 'original') })
+    for (const invalid of ['relative', join(root, 'null\0byte')]) {
+      await expect(controller.relocate({ workspaceId, path: invalid })).rejects.toMatchObject({
+        code: 'workspace/invalid-path', details: { path: invalid },
+      })
+    }
+    const destination = stageDir(root, 'destination')
+    pool.failNextWrites = 1
+    const attempt = controller.relocate({ workspaceId, path: destination })
+    await expect(attempt).rejects.toThrow('injected write failure')
+    await expect(attempt).rejects.not.toBeInstanceOf(RemoteError)
+    expect(ctx.workspaceRegistry.get(workspaceId)?.path).toBe(path)
+    await expect(controller.relocate({ workspaceId, path: destination })).resolves.toMatchObject({
+      workspace: { workspaceId, path: destination },
+    })
   })
 
   it('preserves Remote failures and propagates unexpected registry failures', async () => {

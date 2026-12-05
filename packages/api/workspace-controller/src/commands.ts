@@ -7,6 +7,7 @@ import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   WorkspaceActiveSessionError,
   WorkspaceArchivedSessionPinError,
+  WorkspaceInvalidPathError,
   WorkspaceMoveInvalidError,
   WorkspaceNotFoundError,
   WorkspaceOrderInvalidError,
@@ -105,7 +106,6 @@ export class WorkspaceCommands {
         const workspace = await this.ctx.workspaceRegistry.relocate(request.workspaceId, request.path)
         return { workspace: workspaceView(workspace) }
       } catch (error) {
-        if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof WorkspaceNotFoundError) {
           throw workspaceNotFound(request.workspaceId)
         }
@@ -117,12 +117,10 @@ export class WorkspaceCommands {
             { cause: error },
           )
         }
-        throw new RemoteError(
-          'workspace/invalid-path',
-          `cannot relocate Workspace "${request.workspaceId}" to "${request.path}": ${errorMessage(error)}`,
-          { path: request.path },
-          { cause: error },
-        )
+        if (error instanceof WorkspaceInvalidPathError) {
+          throw new RemoteError('workspace/invalid-path', error.message, { path: error.path }, { cause: error })
+        }
+        throw error
       }
     })
   }

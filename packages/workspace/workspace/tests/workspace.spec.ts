@@ -803,7 +803,9 @@ describe('workspace relocate', () => {
     const other = await registry.create(otherDir)
     await rm(oldDir, { recursive: true })
 
-    await expect(registry.relocate(workspace.id, join(base, 'relocate-missing'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(registry.relocate(workspace.id, join(base, 'relocate-missing'))).rejects.toMatchObject({
+      name: 'WorkspaceInvalidPathError', cause: { code: 'ENOENT' },
+    })
     await expect(registry.relocate(workspace.id, other.path)).rejects.toBeInstanceOf(WorkspacePathConflictError)
     await expect(registry.relocate(workspace.id, other.path)).rejects.toMatchObject({
       workspaceId: workspace.id,
