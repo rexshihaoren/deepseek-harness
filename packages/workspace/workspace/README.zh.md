@@ -72,7 +72,7 @@ ctx.workspaceRegistry.list() // shows the project, newest first
 
 ### 将会话归入项目
 
-会话加入它运行目录所在的项目：在项目目录中创建会话，它就会出现在该项目下，新到旧排列。一个会话只能属于一个项目。新会话必须记录可解析为项目目录的工作目录。已记账会话的完整绝对路径缺失时（包括悬空符号链接），仍保留原项目与顺序；重命名或排序项目不会移除该归属。头部缺失、无效记录路径、现存但不匹配的目录，以及 ENOENT 以外的文件系统错误仍会被排除。保留归属不会重建目录，也不放宽新会话挂接要求，因此目录缺失时 Fork 仍可能挂接失败。
+会话加入它运行目录所在的项目：在项目目录中创建会话，它就会出现在该项目下，新到旧排列。一个会话在全部持久账本中只能属于一个项目。新会话必须记录可解析为项目目录的工作目录；若项目已存目录被替换为指向未占领规范目标的符号链接或目录联接，`attachSession` 会采纳该规范路径并将旧路径保留在 `previousPaths` 中。已记账会话的完整绝对路径缺失（包括悬空符号链接），或其头部 cwd 匹配项目的已替代 `previousPaths` 时，仍保留原项目与顺序；重命名、迁移或排序项目不会移除该归属。使用 `relocate(id, path)` 或 `relocateBatch(entries)` 将现有项目指向移动后的文件夹，保留其 id、顺序、`defaultWorkspaceId` 与已记账会话，并在持久化提交后派发 `workspace/relocated`。头部缺失、无效记录路径、不在 `previousPaths` 内的现存不匹配目录，以及 ENOENT 以外的文件系统错误仍会被排除。保留归属不会重建缺失目录。
 
 ### 隐藏、恢复会话与移除项目
 
@@ -119,7 +119,7 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 
 ### 持久形态
 
-注册表打开 `workspace` 领域（版本 2）：一张以 `WorkspaceId` 为键的 `workspaces` 表，加上一个持有 `workspaceIds`（权威显示顺序）、`archivedSessionIds`、`pinnedSessionIds`、可选的首次使用身份 `defaultWorkspaceId` 与可选 `pendingMutation` 标记的全局状态。归档与置顶集合存储会话 id 字符串，默认值为空，不包含逐项对象或时间戳；置顶数组把最近置顶的 id 放在前面。归档在同一次全局状态写入中清除置顶，但不改变 Workspace 成员关系。取消归档不做会话存在性探测，因为从集合中移除 id 不可能引入未知 id，而归档会在加入前校验会话。
+注册表打开 `workspace` 领域（版本 3，`compatibleVersions: [2]`）：一张以 `WorkspaceId` 为键的 `workspaces` 表（每条记录携带 `path`、可选的已替代 `previousPaths`、`title`、`sessionIds` 与时间戳），加上一个持有 `workspaceIds`（权威显示顺序）、`archivedSessionIds`、`pinnedSessionIds`、可选的首次使用身份 `defaultWorkspaceId` 与可选 `pendingMutation` 标记的全局状态。现有版本 2 存储只读打开时不改写，首次写入时盖上版本 3 戳。归档与置顶集合存储会话 id 字符串，默认值为空，不包含逐项对象或时间戳；置顶数组把最近置顶的 id 放在前面。归档在同一次全局状态写入中清除置顶，但不改变 Workspace 成员关系。取消归档不做会话存在性探测，因为从集合中移除 id 不可能引入未知 id，而归档会在加入前校验会话。
 
 ### 生命周期
 

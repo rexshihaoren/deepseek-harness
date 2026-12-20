@@ -24,6 +24,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** No registration carries that Workspace identity. */
     'workspace/not-found': { readonly workspaceId: WorkspaceId }
+    /** The Workspace's registered directory no longer exists on disk. */
+    'workspace/directory-missing': { readonly workspaceId: WorkspaceId; readonly path: string }
   }
 }
 
@@ -59,12 +61,30 @@ export interface SessionActivity {
   readonly items?: readonly SessionActivityItem[]
 }
 
+/** One entry in a batch Workspace relocation request. */
+export interface WorkspaceRelocateEntry {
+  /** Workspace registration to relocate. */
+  readonly id: WorkspaceId
+  /** Existing destination directory in a fully qualified path spelling. */
+  readonly path: string
+}
+
+/** One Workspace whose canonical path moved durably during relocation. */
+export interface WorkspaceRelocatedEvent {
+  /** Relocated Workspace identity. */
+  readonly workspaceId: WorkspaceId
+  /** Canonical directory owned before the relocation. */
+  readonly previousPath: string
+  /** Canonical directory owned after the relocation. */
+  readonly path: string
+}
+
 /**
  * One workspace: a stable id over an existing directory, a display title, and
  * an ordered candidate account of sessions. Membership validates header cwd
- * against the workspace path, but preserves an existing account when its
- * fully qualified cwd is missing. Consumers only see this interface; the
- * implementation stays private.
+ * against the workspace path and any displaced {@link previousPaths}, while
+ * preserving an existing account when its fully qualified cwd is missing.
+ * Consumers only see this interface; the implementation stays private.
  */
 export interface Workspace {
   /** Stable record id (generated uuid). */
@@ -72,10 +92,18 @@ export interface Workspace {
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
-   * time (trailing slashes, `..`, and symlinks all resolved). Never rewritten
-   * afterwards, even when the directory disappears (see {@link status}).
+   * time (trailing slashes, `..`, and symlinks all resolved), or of the most
+   * recent {@link WorkspaceRegistry.relocate} / {@link WorkspaceRegistry.relocateBatch}
+   * destination. Disappearing on disk never mutates this path (see {@link status}).
    */
   readonly path: string
+
+  /**
+   * Prior canonical directory paths displaced by earlier relocations, excluding
+   * the current {@link path}. Used to keep accounted Sessions attached after
+   * their original folder moved or reappeared, and to detect displaced roots.
+   */
+  readonly previousPaths: readonly string[]
 
   /** Display title. Defaults to the final path segment, or a filesystem root's own spelling; duplicates are allowed. */
   readonly title: string
