@@ -477,10 +477,27 @@ export class ScheduleRuntime {
       sessionId = task.pendingDelivery.targetSessionId
       agent = await this.reservedAgent(sessionId)
     }
-    agent ??= await this.createAgent(sessionId, target.create)
-    await this.joinWorkspace(sessionId, target.create.cwd)
+    const effectiveCwd = this.resolveWorkspaceCwd(target.create.cwd)
+    const createSpec: ScheduleSessionCreateSpec = effectiveCwd === undefined || effectiveCwd === target.create.cwd
+      ? target.create
+      : { ...target.create, cwd: effectiveCwd }
+    agent ??= await this.createAgent(sessionId, createSpec)
+    await this.joinWorkspace(sessionId, effectiveCwd)
     this.nameSession(agent, task)
     return { sessionId, agent }
+  }
+
+  /**
+   * Follow a uniquely relocated Workspace when a task's recorded creation cwd was displaced
+   * before this service observed the relocation and no current Workspace owns that path.
+   */
+  private resolveWorkspaceCwd(cwd: string | undefined): string | undefined {
+    if (cwd === undefined) return undefined
+    const workspaces = this.ctx.get('workspaceRegistry')?.list()
+    if (workspaces === undefined) return cwd
+    if (workspaces.some(workspace => workspace.path === cwd)) return cwd
+    const displaced = workspaces.filter(workspace => workspace.previousPaths.includes(cwd))
+    return displaced.length === 1 ? displaced[0]?.path : cwd
   }
 
   /** Resolve the live Agent of a reserved Session; `undefined` means that no Session has its id yet. */

@@ -809,7 +809,10 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
       JSON.stringify({ type: 'turn/start' }),
       '',
     ].join('\n')))
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     expect(await ctx.sessionPersistence.list()).toEqual([])
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/is not listed:.*first frame is not exactly one header line/))
+    warn.mockRestore()
     await expect(ctx.sessionPersistence.open(twoLinesId, 'read'))
       .rejects.toThrow(/first frame is not exactly one header line/)
   })
