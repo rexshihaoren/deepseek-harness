@@ -935,7 +935,7 @@ export function WorkspaceBrowser({
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
-  deleteWorkspace,
+  relocateWorkspace, relocateWorkspaces, deleteWorkspace,
   insertWorkspaceBefore,
   unarchiveSession,
   createWorkspace,
@@ -1481,7 +1481,8 @@ export function WorkspaceBrowser({
       </div>
 
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
-        request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
+        request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace}
+        relocateWorkspace={relocateWorkspace} relocateWorkspaces={relocateWorkspaces} deleteWorkspace={deleteWorkspace}
         settleWorkspaceAction={settleWorkspaceAction} t={t} />}
     </div>
   )

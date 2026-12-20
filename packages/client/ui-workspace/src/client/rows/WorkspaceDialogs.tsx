@@ -1,17 +1,30 @@
-/** Workspace rename and removal dialogs, keyed by their captured request. */
-import { useCallback, useEffect, useRef, useState } from 'react'
+/** Workspace rename, relocation, and removal dialogs, keyed by their captured request. */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceActionRequest, WorkspaceBrowserProps } from '../contract/slots.ts'
+import { computeSiblingRelocations } from '../relocate-siblings.ts'
 import css from './WorkspaceBrowser.module.css'
 
-type Props = Pick<WorkspaceBrowserProps, 'renameWorkspace' | 'deleteWorkspace' | 'settleWorkspaceAction' | 't'> & {
+type Props = Pick<
+  WorkspaceBrowserProps,
+  'renameWorkspace' | 'relocateWorkspace' | 'relocateWorkspaces' | 'deleteWorkspace' | 'settleWorkspaceAction' | 't'
+> & {
   request: WorkspaceActionRequest
   workspaces: readonly WorkspaceView[]
 }
 
 /** @param props - captured request, current Workspace list, and existing mutations. @returns the active dialog. */
-export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteWorkspace, settleWorkspaceAction, t }: Props) {
+export function WorkspaceDialogs({
+  request,
+  workspaces,
+  renameWorkspace,
+  relocateWorkspace,
+  relocateWorkspaces,
+  deleteWorkspace,
+  settleWorkspaceAction,
+  t,
+}: Props) {
   const composingRef = useRef(false)
   const renameTarget = request.action === 'rename' ? request : null
   const [renameDraft, setRenameDraft] = useState(request.displayTitle)
@@ -42,6 +55,62 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
       setRenameError(reason instanceof Error ? reason.message : String(reason))
     })
   }, [renameBlocked, renameTarget, renameTrimmed, renameWorkspace, settleWorkspaceAction])
+
+  const relocateTarget = request.action === 'relocate' ? request : null
+  const relocateOriginPath = relocateTarget?.currentPath ?? ''
+  const [relocateDraft, setRelocateDraft] = useState(relocateOriginPath)
+  const [includeSiblings, setIncludeSiblings] = useState(true)
+  const [relocating, setRelocating] = useState(false)
+  const [relocateError, setRelocateError] = useState<string | null>(null)
+  const relocateTrimmed = relocateDraft.trim()
+  const siblingPlan = useMemo(
+    () => relocateTarget === null
+      ? null
+      : computeSiblingRelocations(relocateTarget.workspaceId, relocateOriginPath, relocateTrimmed, workspaces),
+    [relocateTarget, relocateOriginPath, relocateTrimmed, workspaces],
+  )
+  const activeSiblings = includeSiblings && siblingPlan !== null ? siblingPlan.siblings : []
+  const batchIds = useMemo(
+    () => new Set<WorkspaceId>(
+      relocateTarget === null ? [] : [relocateTarget.workspaceId, ...activeSiblings.map(s => s.workspaceId)],
+    ),
+    [relocateTarget, activeSiblings],
+  )
+  const relocateDuplicate = relocateTarget !== null && relocateTrimmed !== ''
+    && workspaces.some(w => !batchIds.has(w.workspaceId) && w.path === relocateTrimmed)
+  const relocateBlocked = relocating || relocateTrimmed === ''
+    || relocateTarget === null || relocateTrimmed === relocateOriginPath || relocateDuplicate
+  const closeRelocate = useCallback((): void => {
+    if (relocating) return
+    settleWorkspaceAction()
+    setRelocateError(null)
+  }, [relocating, settleWorkspaceAction])
+  const confirmRelocate = useCallback((): void => {
+    if (relocateBlocked) return
+    setRelocating(true)
+    setRelocateError(null)
+    const operation = activeSiblings.length > 0
+      ? relocateWorkspaces([
+        { workspaceId: relocateTarget.workspaceId, path: relocateTrimmed },
+        ...activeSiblings.map(sibling => ({ workspaceId: sibling.workspaceId, path: sibling.toPath })),
+      ])
+      : relocateWorkspace(relocateTarget.workspaceId, relocateTrimmed)
+    operation.then(() => {
+      setRelocating(false)
+      settleWorkspaceAction()
+    }).catch((reason: unknown) => {
+      setRelocating(false)
+      setRelocateError(reason instanceof Error ? reason.message : String(reason))
+    })
+  }, [
+    relocateBlocked,
+    activeSiblings,
+    relocateTarget,
+    relocateTrimmed,
+    relocateWorkspace,
+    relocateWorkspaces,
+    settleWorkspaceAction,
+  ])
 
   const deleteTarget = request.action === 'delete' ? request : null
   const [deleting, setDeleting] = useState(false)
@@ -75,6 +144,9 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
       setDeleteError(reason instanceof Error ? reason.message : String(reason))
     })
   }, [deleteTarget, deleteWorkspace, deleting])
+
+  const siblingCount = siblingPlan?.siblings.length ?? 0
+  const siblingLabelKey = siblingCount === 1 ? 'relocate.siblings.one' : 'relocate.siblings.other'
 
   return <>
     <Modal
@@ -110,6 +182,53 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
         <div className={css.renameError} role="alert">{t('conflict.named', { name: renameTrimmed })}</div>
       )}
       {renameError !== null && <div className={css.renameError} role="alert">{renameError}</div>}
+    </Modal>
+
+    <Modal
+      open={relocateTarget !== null}
+      onClose={closeRelocate}
+      closeLabel={t('close')}
+      title={t('relocate.workspace.title')}
+      {...relocateTarget === null
+        ? {}
+        : { description: t('relocate.desc', { name: relocateTarget.displayTitle }) }}
+      footer={(
+        <>
+          <Button variant="outline" disabled={relocating} onClick={closeRelocate}>{t('cancel')}</Button>
+          <Button variant="primary" disabled={relocateBlocked} onClick={confirmRelocate}>{t('relocate')}</Button>
+        </>
+      )}
+    >
+      <input
+        className={css.renameInput}
+        value={relocateDraft}
+        aria-label={t('field.workspacePath')}
+        data-modal-autofocus
+        disabled={relocating}
+        onFocus={(e) => { e.target.select() }}
+        onChange={(e) => { setRelocateDraft(e.target.value); setRelocateError(null) }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            confirmRelocate()
+          }
+        }}
+      />
+      {siblingPlan !== null && (
+        <label className={css.relocateBatchOption}>
+          <input
+            type="checkbox"
+            checked={includeSiblings}
+            disabled={relocating}
+            onChange={(e) => { setIncludeSiblings(e.target.checked); setRelocateError(null) }}
+          />
+          <span>{t(siblingLabelKey, { n: siblingCount })}</span>
+        </label>
+      )}
+      {relocateDuplicate && (
+        <div className={css.renameError} role="alert">{t('conflict.path')}</div>
+      )}
+      {relocateError !== null && <div className={css.renameError} role="alert">{relocateError}</div>}
     </Modal>
 
     <Modal

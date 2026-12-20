@@ -152,6 +152,8 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     useSectionScroller: () => SECTION_SCROLLER,
     notifyArchivedNotOpenable: vi.fn(),
     renameWorkspace: vi.fn(async () => {}),
+    relocateWorkspace: vi.fn(async () => {}),
+    relocateWorkspaces: vi.fn(async () => {}),
     deleteWorkspace: vi.fn(async () => {}),
     unarchiveSession: vi.fn(async () => {}),
     insertWorkspaceBefore: vi.fn(async () => {}),
@@ -165,9 +167,15 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     ...overrides,
   }
   const view = render(<WorkspaceBrowser {...props} />)
-  return { view, props, store, controls, openDialog: (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete') => {
-    const storedTitle = props.useWorkspaces(state => state.items.find(row => row.workspaceId === workspaceId)?.title ?? displayTitle)
-    act(() => { request.set({ action, workspaceId, displayTitle, storedTitle }) })
+  return { view, props, store, controls, openDialog: (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'relocate' | 'delete') => {
+    const found = props.useWorkspaces(state => state.items.find(row => row.workspaceId === workspaceId))
+    const storedTitle = found?.title ?? displayTitle
+    act(() => {
+      request.set({
+        action, workspaceId, displayTitle, storedTitle,
+        ...(found === undefined ? {} : { currentPath: found.path }),
+      })
+    })
   } }
 }
 
@@ -2667,6 +2675,90 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     expect(deleteWorkspace).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: '删除工作区' })).toBeNull()
+  })
+
+  it('relocates a workspace folder, offers sibling batch relocation, validates path conflicts, and reports errors', async () => {
+    let resolveRelocate!: () => void
+    const relocateWorkspace = vi.fn(() => new Promise<void>((resolve) => { resolveRelocate = resolve }))
+    const relocateWorkspaces = vi.fn(async () => {})
+    const wsAlpha = { ...workspace('alpha', [], 'Alpha'), path: '/old-parent/alpha' }
+    const wsBeta = { ...workspace('beta', [], 'Beta'), path: '/old-parent/beta' }
+    const wsGamma = { ...workspace('gamma', [], 'Gamma'), path: '/old-parent/gamma' }
+    const wsTaken = { ...workspace('taken', [], 'Taken'), path: '/taken/dir' }
+
+    const browser = mount({
+      useWorkspaces: hook(workspaceState([wsAlpha, wsBeta, wsGamma, wsTaken])),
+      relocateWorkspace,
+      relocateWorkspaces,
+    })
+
+    // Open relocate dialog and verify sibling batch option appears when parent folder changes.
+    browser.openDialog(wid('alpha'), 'Alpha', 'relocate')
+    const input = screen.getByLabelText('工作区文件夹路径') as HTMLInputElement
+    expect(input.value).toBe('/old-parent/alpha')
+    fireEvent.focus(input)
+
+    // Path already owned by an untouched workspace shows conflict alert and disables submit.
+    fireEvent.change(input, { target: { value: '/taken/dir' } })
+    expect(screen.getByRole('alert').textContent).toBe('已有其他工作区使用此路径。')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '更改文件夹' }).disabled).toBe(true)
+
+    // Renaming parent folder reveals sibling batch checkbox and submits relocateWorkspaces.
+    fireEvent.change(input, { target: { value: '/new-parent/alpha' } })
+    const checkbox = screen.getByRole<HTMLInputElement>('checkbox')
+    expect(checkbox.checked).toBe(true)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(relocateWorkspaces).toHaveBeenCalledWith([
+      { workspaceId: wid('alpha'), path: '/new-parent/alpha' },
+      { workspaceId: wid('beta'), path: '/new-parent/beta' },
+      { workspaceId: wid('gamma'), path: '/new-parent/gamma' },
+    ])
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('dialog', { name: '更改工作区文件夹' })).toBeNull()
+
+    // Unchecking sibling checkbox relocates only the selected workspace, and ignores close while in flight.
+    browser.openDialog(wid('alpha'), 'Alpha', 'relocate')
+    const input2 = screen.getByLabelText('工作区文件夹路径') as HTMLInputElement
+    fireEvent.change(input2, { target: { value: '/new-parent/alpha' } })
+    fireEvent.keyDown(input2, { key: 'a' })
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: '更改文件夹' }))
+    expect(relocateWorkspace).toHaveBeenCalledWith(wid('alpha'), '/new-parent/alpha')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('dialog', { name: '更改工作区文件夹' })).toBeTruthy()
+    await act(async () => { resolveRelocate(); await Promise.resolve() })
+    expect(screen.queryByRole('dialog', { name: '更改工作区文件夹' })).toBeNull()
+
+    // Cancel dismisses when idle, and a failed relocation displays the error message (Error and string).
+    const failOnce = vi.fn()
+      .mockRejectedValueOnce(new Error('invalid destination'))
+      .mockRejectedValueOnce('denied')
+    const browser2 = mount({
+      useWorkspaces: hook(workspaceState([wsAlpha, wsBeta])),
+      relocateWorkspace: failOnce,
+      relocateWorkspaces: failOnce,
+    })
+    browser2.openDialog(wid('alpha'), 'Alpha', 'relocate')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog', { name: '更改工作区文件夹' })).toBeNull()
+
+    browser2.openDialog(wid('alpha'), 'Alpha', 'relocate')
+    const input3 = screen.getByLabelText('工作区文件夹路径') as HTMLInputElement
+    // Single sibling uses the singular key and surfaces Error message.
+    fireEvent.change(input3, { target: { value: '/single-parent/alpha' } })
+    fireEvent.click(screen.getByRole('button', { name: '更改文件夹' }))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('alert').textContent).toBe('invalid destination')
+
+    // Non-Error rejection surfaces String(reason).
+    fireEvent.click(screen.getByRole('button', { name: '更改文件夹' }))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('alert').textContent).toBe('denied')
+
+    // Pressing Enter while blocked (unchanged path) does nothing.
+    fireEvent.change(input3, { target: { value: '/old-parent/alpha' } })
+    fireEvent.keyDown(input3, { key: 'Enter' })
+    expect(failOnce).toHaveBeenCalledTimes(2)
   })
 
   it('search hides drag affordances (rows are not draggable during search)', () => {
