@@ -26,9 +26,9 @@ type WorkspaceId = Branded<'WorkspaceId'>
 /**
  * One workspace: a stable id over an existing directory, a display title, and
  * an ordered candidate account of sessions. Membership validates header cwd
- * against the workspace path, but preserves an existing account when its
- * fully qualified cwd is missing. Consumers only see this interface; the
- * implementation stays private.
+ * against the workspace path and any displaced {@link previousPaths}, while
+ * preserving an existing account when its fully qualified cwd is missing.
+ * Consumers only see this interface; the implementation stays private.
  */
 interface Workspace {
   /** Stable record id (generated uuid). */
@@ -36,10 +36,18 @@ interface Workspace {
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
-   * time (trailing slashes, `..`, and symlinks all resolved). Never rewritten
-   * afterwards, even when the directory disappears (see {@link status}).
+   * time (trailing slashes, `..`, and symlinks all resolved), or of the most
+   * recent {@link WorkspaceRegistry.relocate} / {@link WorkspaceRegistry.relocateBatch}
+   * destination. Disappearing on disk never mutates this path (see {@link status}).
    */
   readonly path: string
+
+  /**
+   * Prior canonical directory paths displaced by earlier relocations, excluding
+   * the current {@link path}. Used to keep accounted Sessions attached after
+   * their original folder moved or reappeared, and to detect displaced roots.
+   */
+  readonly previousPaths: readonly string[]
 
   /** Display title. Defaults to the final path segment, or a filesystem root's own spelling; duplicates are allowed. */
   readonly title: string
@@ -441,6 +449,21 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('rename') rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue>
 
 /**
+ * Point one Workspace at another existing directory while preserving its
+ * identity, display order, and accounted Sessions.
+ * @param request - Workspace identity and destination directory.
+ * @returns the updated Workspace projection.
+ */
+@Remote('relocate') relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue>
+
+/**
+ * Point multiple Workspaces at new existing directories in one pre-validated batch.
+ * @param request - Workspace identities and destination directories.
+ * @returns the updated Workspace projections in request order.
+ */
+@Remote('relocateBatch') relocateBatch(request: WorkspaceRelocateBatchRequest): Promise<WorkspaceRelocateBatchValue>
+
+/**
  * Remove one Workspace registration while retaining files and Sessions.
  * @param request - Workspace identity to remove.
  * @returns deletion confirmation.
@@ -664,6 +687,31 @@ list(): Workspace[]
 delete(id: WorkspaceId): Promise<boolean>
 
 /**
+ * Move one Workspace's stored directory to another existing path. Rejects
+ * with {@link WorkspaceNotFoundError} when the id is unknown,
+ * {@link WorkspacePathConflictError} when another Workspace already owns
+ * the canonical path, or {@link WorkspaceInvalidPathError} when the path is
+ * not an existing directory. The prior canonical path is retained in
+ * `previousPaths` so already accounted Sessions keep membership even if the
+ * old directory still exists or reappears later.
+ * @param id - Workspace registration to rewrite.
+ * @param path - Existing directory in a fully qualified path spelling.
+ * @returns the relocated Workspace.
+ */
+relocate(id: WorkspaceId, path: string): Promise<Workspace>
+
+/**
+ * Relocate multiple Workspaces together in one pre-validated serialized
+ * operation, supporting parent-directory renames, path swaps, and chains.
+ * Validates every id, destination, collision, and accounted Session header
+ * before any record is written; a mid-batch write failure rolls back already
+ * updated records in reverse order before rejecting.
+ * @param entries - Workspaces and their destination directories.
+ * @returns the relocated Workspaces in input order.
+ */
+relocateBatch(entries: readonly WorkspaceRelocateEntry[]): Promise<Workspace[]>
+
+/**
  * Move one workspace within the durable display order, DOM-insertBefore-like.
  * With an anchor it lands before that workspace; without one it appends.
  * @param id - Workspace to move.
@@ -754,6 +802,24 @@ Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/w
 <a id="workspace-events"></a>
 
 ### `workspace/*` events
+
+<a id="workspacerelocated--parallel"></a>
+
+#### `workspace/relocated` — parallel
+
+Announce durable Workspace path relocations after record writes commit. Listener failures are logged without undoing relocation.
+
+```ts cordis-catalog
+/**
+ * Announce durable Workspace path relocations after record writes commit.
+ * Listener failures are logged without undoing relocation.
+ * @param changes - Relocated Workspaces with prior and current canonical paths.
+ * @mode parallel
+ */
+'workspace/relocated'(changes: readonly WorkspaceRelocatedEvent[]): Promise<void> | void
+```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
 
 <a id="workspacesession-activity--waterfall"></a>
 

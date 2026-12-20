@@ -412,6 +412,20 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the renamed Workspace.',
       },
       {
+        signature: 'relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView>',
+        description: 'Relocate a Workspace to another existing directory.',
+        parameters: [{ name: 'workspaceId', description: 'target Workspace.' }, { name: 'path', description: 'existing absolute destination directory.' }],
+        returns: 'the relocated Workspace.',
+        throws: ['{WorkspaceRelocateError} when the Host refuses (`workspace/not-found`, `workspace/invalid-path`, or `workspace/path-conflict`).'],
+      },
+      {
+        signature: 'relocateBatch(entries: readonly WorkspaceRelocateRequest[]): Promise<readonly WorkspaceView[]>',
+        description: 'Relocate multiple Workspaces together in one pre-validated batch.',
+        parameters: [{ name: 'entries', description: 'target Workspaces and destination paths.' }],
+        returns: 'the relocated Workspaces in request order.',
+        throws: ['{WorkspaceRelocateError} when the Host refuses any entry.'],
+      },
+      {
         signature: 'delete(workspaceId: WorkspaceId): Promise<void>',
         description: 'Delete a Workspace registration without deleting Sessions or files.',
         parameters: [{ name: 'workspaceId', description: 'target Workspace.' }],
@@ -1110,6 +1124,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'UseFactorySlot',
     declaration: 'export type UseFactorySlot<F extends keyof SlotFactoryMap & string> = <N extends FactoryLocalNameOf<F>>(name: N, fallback: FactoryLocalComponent<F, N>) => SlotComponent<FactoryLocalInputPropsOf<F, N>>;',
+  },
+  {
+    name: 'WorkspaceRelocateRequest',
+    declaration: 'export interface WorkspaceRelocateRequest {\n    readonly workspaceId: WorkspaceId;\n    readonly path: string;\n}',
   },
   {
     name: 'WorkspaceView',
