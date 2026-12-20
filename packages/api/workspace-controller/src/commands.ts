@@ -9,8 +9,11 @@ import {
   WorkspaceActiveSessionError,
   WorkspaceActiveSessionsError,
   WorkspaceArchivedSessionPinError,
+  WorkspaceInvalidPathError,
   WorkspaceMoveInvalidError,
+  WorkspaceNotFoundError,
   WorkspaceOrderInvalidError,
+  WorkspacePathConflictError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
 import { errorMessage } from '@deepseek-ai/dsh-error'
@@ -30,6 +33,9 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateBatchRequest,
+  WorkspaceRelocateBatchValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -93,6 +99,51 @@ export class WorkspaceCommands {
         await workspace.setTitle(title)
       }
       return { workspace: workspaceView(workspace) }
+    })
+  }
+
+  /**
+   * Point one Workspace at another existing directory.
+   * @param request - Workspace identity and new directory path.
+   * @returns the updated Workspace projection.
+   */
+  relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue> {
+    return this.enqueue(async () => {
+      try {
+        const workspace = await this.ctx.workspaceRegistry.relocate(request.workspaceId, request.path)
+        return { workspace: workspaceView(workspace) }
+      } catch (error) {
+        throw mapRelocateError(error)
+      }
+    })
+  }
+
+  /**
+   * Point multiple Workspaces at new existing directories in one pre-validated batch.
+   * @param request - Workspace identities and their destination paths.
+   * @returns the updated Workspace projections in request order.
+   */
+  relocateBatch(request: WorkspaceRelocateBatchRequest): Promise<WorkspaceRelocateBatchValue> {
+    const seen = new Set<WorkspaceId>()
+    for (const entry of request.entries) {
+      if (seen.has(entry.workspaceId)) {
+        return Promise.reject(new RemoteError(
+          'gateway/bad-request',
+          `Workspace "${entry.workspaceId}" appears more than once in relocateBatch`,
+          {},
+        ))
+      }
+      seen.add(entry.workspaceId)
+    }
+    return this.enqueue(async () => {
+      try {
+        const workspaces = await this.ctx.workspaceRegistry.relocateBatch(
+          request.entries.map(entry => ({ id: entry.workspaceId, path: entry.path })),
+        )
+        return { workspaces: workspaces.map(workspaceView) }
+      } catch (error) {
+        throw mapRelocateError(error)
+      }
     })
   }
 
@@ -274,6 +325,22 @@ export class WorkspaceCommands {
     this.operationTail = result.then(() => undefined, () => undefined)
     return result
   }
+}
+
+function mapRelocateError(error: unknown): unknown {
+  if (error instanceof WorkspaceNotFoundError) return workspaceNotFound(error.workspaceId)
+  if (error instanceof WorkspacePathConflictError) {
+    return new RemoteError(
+      'workspace/path-conflict',
+      error.message,
+      { path: error.path, ownerWorkspaceId: error.ownerId },
+      { cause: error },
+    )
+  }
+  if (error instanceof WorkspaceInvalidPathError) {
+    return new RemoteError('workspace/invalid-path', error.message, { path: error.path }, { cause: error })
+  }
+  return error
 }
 
 function workspaceNotFound(workspaceId: WorkspaceId): RemoteError<'workspace/not-found'> {

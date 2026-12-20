@@ -811,4 +811,32 @@ describe('sessions.fork', () => {
       provider: 'inherited-provider', model: 'inherited-model', reasoningEffort: 'high',
     })
   })
+
+  it('seeds a forked child header cwd from the relocated workspace path', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    const harness = await mountAgentLoopTestHarness(ctx)
+    const { session: source } = await harness.create(sid('session-reloc-src'), {}, { cwd: '/old/vault' })
+    source.append('turn/start', { turn: 1 })
+    const boundary = source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const attached: SessionId[] = []
+    ctx.provide('workspaceRegistry', {
+      list: () => [{
+        id: 'ws-reloc',
+        path: '/new/vault',
+        previousPaths: ['/old/vault'],
+        sessionIds: [source.id],
+        attachSession: async (id: SessionId) => { attached.push(id) },
+      }],
+      archivedSessionIds: [],
+    } as never)
+
+    const response = await (await remote(ctx)).fork(request({ sessionId: source.id, atSeq: boundary.seq }))
+    expect(response.ok ? undefined : response.error).toBeUndefined()
+    if (!response.ok) return
+    const child = ctx.agents.get(response.value.sessionId)
+    expect(child?.session.header.cwd).toBe('/new/vault')
+    expect(attached).toEqual([response.value.sessionId])
+  })
 })

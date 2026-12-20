@@ -16,11 +16,13 @@ export { ClientWorkspaceModel } from './model.ts'
 export type {
   WorkspaceFollowSink, WorkspaceListPhase, WorkspaceRemote, WorkspaceSnapshot,
 } from './model.ts'
-export { WorkspaceArchiveError, WorkspaceController, WorkspaceCreateError } from './service.ts'
+export {
+  WorkspaceArchiveError, WorkspaceController, WorkspaceCreateError, WorkspaceRelocateError,
+} from './service.ts'
 export type { IWorkspaces, WorkspaceSource } from './service.ts'
 export type {
   SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, WorkspaceId,
-  WorkspaceView,
+  WorkspaceRelocateRequest, WorkspaceView,
 } from '../types.ts'
 
 type WorkspaceBaselineFrame = Extract<WorkspaceFollowFrame, { type: 'baseline' }>

@@ -17,6 +17,9 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateBatchRequest,
+  WorkspaceRelocateBatchValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -77,6 +80,12 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     Promise.resolve(remoteOk({ workspace: workspace(request.path.split('/').pop() ?? 'workspace'), created: true }))
   onRename: (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>> = request =>
     Promise.resolve(remoteOk({ workspace: { ...workspace(String(request.workspaceId)), title: request.title } }))
+  onRelocate: (request: WorkspaceRelocateRequest) => Promise<RemoteResult<WorkspaceValue>> = request =>
+    Promise.resolve(remoteOk({ workspace: { ...workspace(String(request.workspaceId)), path: request.path } }))
+  onRelocateBatch: (request: WorkspaceRelocateBatchRequest) => Promise<RemoteResult<WorkspaceRelocateBatchValue>> = request =>
+    Promise.resolve(remoteOk({
+      workspaces: request.entries.map(entry => ({ ...workspace(String(entry.workspaceId)), path: entry.path })),
+    }))
   onDelete: (_request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>> = () =>
     Promise.resolve(remoteOk({ deleted: true }))
   onInsertBefore: (
@@ -117,6 +126,16 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
   rename(request: WorkspaceRenameRequest): Promise<RemoteResult<WorkspaceValue>> {
     this.record('rename', request)
     return this.onRename(request)
+  }
+
+  relocate(request: WorkspaceRelocateRequest): Promise<RemoteResult<WorkspaceValue>> {
+    this.record('relocate', request)
+    return this.onRelocate(request)
+  }
+
+  relocateBatch(request: WorkspaceRelocateBatchRequest): Promise<RemoteResult<WorkspaceRelocateBatchValue>> {
+    this.record('relocateBatch', request)
+    return this.onRelocateBatch(request)
   }
 
   delete(request: WorkspaceDeleteRequest): Promise<RemoteResult<WorkspaceDeleteValue>> {
@@ -604,5 +623,25 @@ describe('ClientWorkspaceModel', () => {
     expect(model.getSnapshot().items).toEqual([])
     model.removeView(wid('gone'))
     expect(model.getSnapshot().items).toEqual([])
+  })
+
+  it('merges relocated rows from single and batch relocation echoes', async () => {
+    const remote = new FakeWorkspaceRemote()
+    const model = modelFor(remote)
+    baseline(model, [workspace('one'), workspace('two')])
+
+    await expect(model.relocate(wid('one'), '/moved/one')).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().items.find(i => i.workspaceId === wid('one'))?.path).toBe('/moved/one')
+
+    await expect(model.relocateBatch([
+      { workspaceId: wid('one'), path: '/batch/one' },
+      { workspaceId: wid('two'), path: '/batch/two' },
+    ])).resolves.toMatchObject({ ok: true })
+    expect(model.getSnapshot().items.map(i => i.path)).toEqual(['/batch/one', '/batch/two'])
+
+    remote.onRelocate = () => Promise.resolve(workspaceError(new RemoteError('workspace/invalid-path', 'missing', { path: '/nope' })))
+    await expect(model.relocate(wid('one'), '/nope')).resolves.toMatchObject({ ok: false })
+    remote.onRelocateBatch = () => Promise.resolve(workspaceError(new RemoteError('workspace/path-conflict', 'taken', { path: '/x', ownerWorkspaceId: wid('two') })))
+    await expect(model.relocateBatch([{ workspaceId: wid('one'), path: '/x' }])).resolves.toMatchObject({ ok: false })
   })
 })

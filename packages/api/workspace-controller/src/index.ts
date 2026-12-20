@@ -26,6 +26,9 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateBatchRequest,
+  WorkspaceRelocateBatchValue,
+  WorkspaceRelocateRequest,
   WorkspaceRenameRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
@@ -121,6 +124,27 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('rename')
   rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue> {
     return this.commands.rename(request)
+  }
+
+  /**
+   * Point one Workspace at another existing directory while preserving its
+   * identity, display order, and accounted Sessions.
+   * @param request - Workspace identity and destination directory.
+   * @returns the updated Workspace projection.
+   */
+  @Remote('relocate')
+  relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue> {
+    return this.commands.relocate(request)
+  }
+
+  /**
+   * Point multiple Workspaces at new existing directories in one pre-validated batch.
+   * @param request - Workspace identities and destination directories.
+   * @returns the updated Workspace projections in request order.
+   */
+  @Remote('relocateBatch')
+  relocateBatch(request: WorkspaceRelocateBatchRequest): Promise<WorkspaceRelocateBatchValue> {
+    return this.commands.relocateBatch(request)
   }
 
   /**

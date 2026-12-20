@@ -17,6 +17,8 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRelocateBatchValue,
+  WorkspaceRelocateRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -123,6 +125,33 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   async rename(workspaceId: WorkspaceId, title: string): Promise<RemoteResult<WorkspaceValue>> {
     const result = await this.remote.rename({ workspaceId, title })
     if (result.ok) this.upsert(result.value.workspace)
+    return result
+  }
+
+  /**
+   * Relocate a Workspace to another existing directory and merge the unary result immediately.
+   * @param workspaceId - target Workspace.
+   * @param path - existing absolute destination directory.
+   * @returns generated Remote result.
+   */
+  async relocate(workspaceId: WorkspaceId, path: string): Promise<RemoteResult<WorkspaceValue>> {
+    const result = await this.remote.relocate({ workspaceId, path })
+    if (result.ok) this.upsert(result.value.workspace)
+    return result
+  }
+
+  /**
+   * Relocate multiple Workspaces together and merge every returned row immediately.
+   * @param entries - target Workspaces and destination paths.
+   * @returns generated Remote result.
+   */
+  async relocateBatch(
+    entries: readonly WorkspaceRelocateRequest[],
+  ): Promise<RemoteResult<WorkspaceRelocateBatchValue>> {
+    const result = await this.remote.relocateBatch({ entries })
+    if (result.ok) {
+      for (const workspace of result.value.workspaces) this.upsert(workspace)
+    }
     return result
   }
 

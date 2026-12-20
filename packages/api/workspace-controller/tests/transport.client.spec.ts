@@ -16,6 +16,7 @@ import {
   WorkspaceArchiveError,
   WorkspaceController,
   WorkspaceCreateError,
+  WorkspaceRelocateError,
   type WorkspaceFollowSink,
 } from '../src/client/index.ts'
 import type { WorkspaceFollowFrame, WorkspaceId } from '../src/types.ts'
@@ -406,6 +407,22 @@ describe('WorkspaceController', () => {
 
     mock.remote.workspace.rename.mockResolvedValueOnce(err(missingWorkspace))
     await expect(controller.rename(wid('missing'), 'name')).rejects.toThrow('workspace rename failed: workspace/not-found: gone')
+    mock.remote.workspace.relocate.mockResolvedValueOnce(err(new RemoteError(
+      'workspace/path-conflict', 'already owned', { path: '/taken', ownerWorkspaceId: wid('two') },
+    )))
+    const relocateConflict = controller.relocate(wid('one'), '/taken')
+    await expect(relocateConflict).rejects.toBeInstanceOf(WorkspaceRelocateError)
+    await expect(relocateConflict).rejects.toMatchObject({
+      rpcError: { code: 'workspace/path-conflict', details: { path: '/taken', ownerWorkspaceId: 'two' } },
+    })
+    await expect(controller.relocate(wid('one'), '/moved/one')).resolves.toMatchObject({ path: '/moved/one' })
+    expect(mock.log.requests('workspace/relocate')).toContainEqual({ workspaceId: 'one', path: '/moved/one' })
+    mock.remote.workspace.relocateBatch.mockResolvedValueOnce(err(missingWorkspace))
+    await expect(controller.relocateBatch([{ workspaceId: wid('missing'), path: '/moved' }]))
+      .rejects.toBeInstanceOf(WorkspaceRelocateError)
+    await expect(controller.relocateBatch([{ workspaceId: wid('one'), path: '/batch/one' }]))
+      .resolves.toMatchObject([{ path: '/batch/one' }])
+    expect(mock.log.requests('workspace/relocateBatch')).toContainEqual({ entries: [{ workspaceId: 'one', path: '/batch/one' }] })
     mock.remote.workspace.delete.mockResolvedValueOnce(err(missingWorkspace))
     await expect(controller.delete(wid('missing'))).rejects.toThrow('workspace delete failed: workspace/not-found: gone')
     mock.remote.workspace.insertBefore.mockResolvedValueOnce(err(missingWorkspace))

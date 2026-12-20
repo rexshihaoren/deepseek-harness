@@ -4,7 +4,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { WorkspaceView } from '../types.ts'
+import type { WorkspaceRelocateRequest, WorkspaceView } from '../types.ts'
 import type { ClientWorkspaceModel, WorkspaceSnapshot } from './model.ts'
 
 /** Structured create failure for callers that distinguish Host business errors. */
@@ -14,6 +14,17 @@ export class WorkspaceCreateError extends Error {
   /** @param rpcError - Host business or folded carrier failure. */
   constructor(readonly rpcError: RemoteFailure) {
     super(`workspace create failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
+/** Structured relocate failure for callers that distinguish invalid paths and collisions. */
+export class WorkspaceRelocateError
+  extends /* plain-error: Client RPC failure wrapper carrying rpcError */ Error {
+  override readonly name = 'WorkspaceRelocateError'
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace relocate failed: ${rpcError.code}: ${rpcError.message}`)
   }
 }
 
@@ -67,6 +78,22 @@ export interface IWorkspaces {
    * @returns the renamed Workspace.
    */
   rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>
+  /**
+   * Relocate a Workspace to another existing directory.
+   * @param workspaceId - target Workspace.
+   * @param path - existing absolute destination directory.
+   * @returns the relocated Workspace.
+   * @throws {WorkspaceRelocateError} when the Host refuses (`workspace/not-found`,
+   *   `workspace/invalid-path`, or `workspace/path-conflict`).
+   */
+  relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView>
+  /**
+   * Relocate multiple Workspaces together in one pre-validated batch.
+   * @param entries - target Workspaces and destination paths.
+   * @returns the relocated Workspaces in request order.
+   * @throws {WorkspaceRelocateError} when the Host refuses any entry.
+   */
+  relocateBatch(entries: readonly WorkspaceRelocateRequest[]): Promise<readonly WorkspaceView[]>
   /**
    * Delete a Workspace registration without deleting Sessions or files.
    * @param workspaceId - target Workspace.
@@ -152,6 +179,18 @@ export class WorkspaceController extends Service implements IWorkspaces {
     const result = await this.model.rename(workspaceId, title)
     if (!result.ok) throw commandError('rename', result.error)
     return result.value.workspace
+  }
+
+  async relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView> {
+    const result = await this.model.relocate(workspaceId, path)
+    if (!result.ok) throw new WorkspaceRelocateError(result.error)
+    return result.value.workspace
+  }
+
+  async relocateBatch(entries: readonly WorkspaceRelocateRequest[]): Promise<readonly WorkspaceView[]> {
+    const result = await this.model.relocateBatch(entries)
+    if (!result.ok) throw new WorkspaceRelocateError(result.error)
+    return result.value.workspaces
   }
 
   async delete(workspaceId: WorkspaceId): Promise<void> {

@@ -95,11 +95,21 @@ describe('Session creation failures', () => {
     await missing.fiber.dispose()
 
     const failed = await baseContext()
-    const workspace = {
+    const workspace: Workspace = {
       id: 'workspace-1' as WorkspaceId,
       path: '/workspace',
+      previousPaths: [],
+      title: 'workspace',
+      createdAt: '',
+      updatedAt: '',
+      sessionIds: [],
+      getSessionHeaders: () => [],
+      setTitle: () => Promise.resolve(),
+      insertSessionBefore: () => Promise.resolve(),
+      detachSession: () => Promise.resolve(),
+      status: () => Promise.resolve('ok'),
       attachSession: () => Promise.reject(new Error('read-only workspace')),
-    } as unknown as Workspace
+    }
     failed.provide('workspaceRegistry', {
       get: () => workspace,
       list: () => [workspace],
@@ -114,6 +124,39 @@ describe('Session creation failures', () => {
       workspaceId: workspace.id,
     }), 'session/workspace-attach-failed')
     await failed.fiber.dispose()
+
+    // A workspace whose directory disappeared must fail instead of recreating an empty twin folder (#14511).
+    const moved = await baseContext()
+    const movedWorkspace: Workspace = {
+      id: 'workspace-moved' as WorkspaceId,
+      path: '/workspace-moved',
+      previousPaths: [],
+      title: 'moved',
+      createdAt: '',
+      updatedAt: '',
+      sessionIds: [],
+      getSessionHeaders: () => [],
+      setTitle: () => Promise.resolve(),
+      insertSessionBefore: () => Promise.resolve(),
+      detachSession: () => Promise.resolve(),
+      status: () => Promise.resolve('missing-dir'),
+      attachSession: vi.fn(() => Promise.resolve()),
+    }
+    moved.provide('workspaceRegistry', {
+      get: () => movedWorkspace,
+      list: () => [movedWorkspace],
+    } as never)
+    const createSessionSpy = vi.fn(publishedSession(moved, brandString<SessionId>('never-created')))
+    const movedController = new SessionCommandController(
+      moved,
+      controllerAgents(moved, { createSession: createSessionSpy }),
+      '/default',
+    )
+    await expectFailure(movedController.create({
+      workspaceId: movedWorkspace.id,
+    }), 'workspace/directory-missing')
+    expect(createSessionSpy).not.toHaveBeenCalled()
+    await moved.fiber.dispose()
   })
 
   it.each([
