@@ -86,7 +86,7 @@ Session 投影拥有当前目录，并通过 Session observation 暴露它，因
 <a id="known-limitations-and-deferred-work"></a>
 
 - **已存储的目录变更** — 早期版本存储的 Session 在原始项目中恢复，即使它进入过工作树或模型切换过目录。`enter_worktree` 或其他 Host 移动可以让它回到工作树。
-- **原始项目缺失** — 当前目录与原始项目均不可用时，`ensure` 会拒绝；`dsh-working-directory-context` 在每次提示词组装之前调用它，因此每个模型轮次都会失败，包括纯聊天轮次。服务不会另选或重建仓库。请先恢复原始目录，或通过 SDK 的 `setWorkingDirectory`（Python 中为 `set_working_directory`）或 `ctx.workingDirectory.set` 选择现有的绝对目录，再重试。已有 shell 保留各自进程的目录。
+- **原始项目缺失** — 当当前目录、原始项目以及全部 `working-directory/recover` 候选（含已迁移工作区的当前路径）均不可用时，`ensure` 默认拒绝（`missingOriginalFallback: 'error'`），确保不静默放宽 `workspace-write` 边界；`dsh-working-directory-context` 在每次提示词组装之前调用它，因此回合会失败，直到通过 `workspace/relocate` 迁移工作区、恢复原始目录，或通过 `ctx.workingDirectory.set` / SDK 的 `setWorkingDirectory`（Python 中为 `set_working_directory`）选择现有的绝对目录。显式配置 `missingOriginalFallback: 'ancestor'` 的部署会沿缺失项目根的 `dirname()` 祖先目录向上查找并回退到 `defaultDirectory`，提交恢复并发送通知。冷态读取调用 `resolveDirectory(header, recorded?, signal?)` 且不改写会话日志。已有 shell 保留各自进程的目录。
 
 <a id="dev-note"></a>
 ### 开发备注
