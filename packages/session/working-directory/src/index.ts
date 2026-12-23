@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-working-directory
  */
 
-import { dirname, isAbsolute } from 'node:path'
+import { dirname, isAbsolute, sep } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
@@ -12,7 +12,8 @@ import { FsError, type FsInfo, type FsTarget } from '@deepseek-ai/dsh-fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import type {} from '@deepseek-ai/dsh-workspace'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import type {} from '@deepseek-ai/dsh-session-query'
 import { WorkingDirectoryError } from './error.ts'
 import type { WorkingDirectoryHost } from './types.ts'
 
@@ -380,6 +381,28 @@ export class WorkingDirectoryService extends Service {
     return info?.type === 'directory' ? this.ctx.fs.processPath(target) : undefined
   }
 
+  /**
+   * Resolve the owning Workspace's displaced roots for an unattached descendant
+   * Session (such as a subagent child) through its parent lineage. Direct
+   * Workspace members are resolved without a lineage query.
+   */
+  private async ancestorPreviousPaths(
+    header: SessionHeader,
+    workspaces: readonly Workspace[] | undefined,
+    signal: AbortSignal,
+  ): Promise<readonly string[]> {
+    if (workspaces === undefined || workspaces.length === 0 || header.parentSession === undefined) return []
+    if (!workspaces.some(workspace => workspace.previousPaths.length > 0)) return []
+    const query = this.ctx.get('sessionQuery')
+    if (query === undefined) return []
+    const lineage = await query.traceSession(header.id, signal)
+    for (const ancestor of lineage.ancestors) {
+      const workspace = workspaces.find(candidate => candidate.sessionIds.includes(ancestor.header.id))
+      if (workspace !== undefined) return workspace.previousPaths
+    }
+    return []
+  }
+
   private async selectDirectory(
     header: SessionHeader,
     current: string,
@@ -392,20 +415,26 @@ export class WorkingDirectoryService extends Service {
     }
     assertActive()
     const workspaces = this.ctx.get('workspaceRegistry')?.list()
-    const relocated = workspaces?.find(workspace => workspace.previousPaths.length > 0 && workspace.sessionIds.includes(header.id))
+    const direct = workspaces?.find(workspace => workspace.sessionIds.includes(header.id))
+    const relocated = direct !== undefined && direct.previousPaths.length > 0 ? direct : undefined
     const project = relocated?.path ?? header.cwd ?? this.defaultDirectory
+    const displacedRoots = relocated?.previousPaths
+      ?? (direct === undefined ? await this.ancestorPreviousPaths(header, workspaces, signal) : [])
     const displaced = new Set(relocated?.previousPaths)
+    const isDisplaced = (path: string): boolean => relocated !== undefined
+      ? displaced.has(path)
+      : displacedRoots.some(root => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`))
     const seen = new Set<string>()
     const probe = async (path: string) => {
       assertActive()
       if (path.length === 0 || seen.has(path)) return undefined
       seen.add(path)
       // A displaced spelling stays displaced even if the old directory is recreated or replaced by a link.
-      const canonical = displaced.has(path) ? path : await this.probeDirectory(path, signal)
+      const canonical = isDisplaced(path) ? path : await this.probeDirectory(path, signal)
       if (canonical === undefined) return undefined
       // An accounted header names its Workspace, not a worktree selected independently of the project.
       const headerAlias = relocated !== undefined && path === header.cwd && path !== project
-      return { path: canonical, displaced: displaced.has(canonical) || (headerAlias && canonical !== project) }
+      return { path: canonical, displaced: isDisplaced(canonical) || (headerAlias && canonical !== project) }
     }
 
     const recorded = await probe(current)
@@ -429,10 +458,10 @@ export class WorkingDirectoryService extends Service {
     }
     assertActive()
     if (restored?.displaced) {
-      throw new WorkingDirectoryError(
-        `working-directory: relocated Workspace directory ${JSON.stringify(project)} points to former root ${JSON.stringify(restored.path)}`,
-        'WORKING_DIRECTORY_UNAVAILABLE',
-      )
+      const message = relocated === undefined
+        ? `working-directory: directory ${JSON.stringify(restored.path)} belongs to a former Workspace root and cannot be reused by this Session`
+        : `working-directory: relocated Workspace directory ${JSON.stringify(project)} points to former root ${JSON.stringify(restored.path)}`
+      throw new WorkingDirectoryError(message, 'WORKING_DIRECTORY_UNAVAILABLE')
     }
     if (this.missingOriginalFallback === 'ancestor') {
       for (const fallback of [...ancestorDirectories(project), this.defaultDirectory]) {

@@ -30,6 +30,9 @@
       "path": "../../workspace/workspace"
     },
     {
+      "path": "../../session-query/session-query"
+    },
+    {
       "path": "../../../vendor/schemastery"
     },
     {

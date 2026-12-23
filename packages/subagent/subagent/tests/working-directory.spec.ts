@@ -44,7 +44,7 @@ async function fixture() {
     meta: { cwd: origin },
     agentOptions: { provider: 'mock', model: 'mock' },
   })
-  return { ctx, parent, origin, first, second, adapter }
+  return { ctx, parent, origin, first, second, adapter, root }
 }
 
 describe('subagent working directories', () => {
@@ -115,5 +115,96 @@ describe('subagent working directories', () => {
     } finally {
       creation.mockRestore()
     }
+  })
+
+  async function installWorkspace(ctx: Context, origin: string, sessionIds: SessionId[]) {
+    const workspace = { id: 'test-workspace', path: await realpath(origin), previousPaths: [] as string[], sessionIds }
+    ctx.provide('workspaceRegistry', { list: () => [workspace] } as never)
+    return workspace
+  }
+
+  it.each(['spawn', 'fork'])('refuses to resume an old %s child from a replaced workspace root and starts a fresh child there', async (provider) => {
+    const { ctx, parent, origin, adapter, root } = await fixture()
+    const workspace = await installWorkspace(ctx, origin, [parent.id])
+    const signal = new AbortController().signal
+    const started = await ctx.subagents.startActivation({
+      delivery: 'caller', provider, label: 'earlier', parent,
+      prompt: [{ type: 'text', text: 'child' }], signal,
+    })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() })
+    const requestsBefore = adapter.requests.length
+    const creatorEvents = parent.session.snapshotEvents()
+
+    const moved = join(root, 'moved')
+    await mkdir(moved)
+    workspace.path = await realpath(moved)
+    workspace.previousPaths.push(await realpath(origin))
+
+    await ctx.subagents.sendMessage(parent, started.childId, [{ type: 'text', text: 'continue' }], { signal })
+    await vi.waitFor(async () => {
+      const after = await ctx.sessionQuery.observeSession(started.childId)
+      const last = after.events.findLast(event => event.type === 'turn/end')
+      const data: unknown = last?.data
+      expect(data).toMatchObject({ reason: { kind: 'error' } })
+      expect((data as { reason?: { error?: { message?: string } } }).reason?.error?.message).toMatch(/former Workspace root/)
+    })
+    expect(adapter.requests).toHaveLength(requestsBefore)
+    expect(parent.session.snapshotEvents()).toEqual(creatorEvents)
+
+    const replacement = await startTestActivation(ctx, provider, {
+      parent, signal, label: 'replacement', prompt: [{ type: 'text', text: 'new' }],
+    })
+    await replacement.result
+    expect(ctx.workingDirectory.get(replacement.localAgent.session)).toBe(await realpath(moved))
+    await replacement.dispose()
+  })
+
+  it('refuses an old child in a subdirectory of a replaced workspace root', async () => {
+    const { ctx, parent, origin, adapter, root } = await fixture()
+    const workspace = await installWorkspace(ctx, origin, [parent.id])
+    const signal = new AbortController().signal
+    const started = await ctx.subagents.startActivation({
+      delivery: 'caller', provider: 'spawn', label: 'subdirectory child', parent, cwd: 'first',
+      prompt: [{ type: 'text', text: 'child' }], signal,
+    })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() })
+    const requestsBefore = adapter.requests.length
+    const moved = join(root, 'moved')
+    await mkdir(moved)
+    workspace.path = await realpath(moved)
+    workspace.previousPaths.push(await realpath(origin))
+
+    await ctx.subagents.sendMessage(parent, started.childId, [{ type: 'text', text: 'continue' }], { signal })
+    await vi.waitFor(async () => {
+      const after = await ctx.sessionQuery.observeSession(started.childId)
+      const last = after.events.findLast(event => event.type === 'turn/end')
+      expect(last?.data).toMatchObject({ reason: { kind: 'error' } })
+    })
+    expect(adapter.requests).toHaveLength(requestsBefore)
+  })
+
+  it('keeps an independent child checkout resumable after the workspace moves', async () => {
+    const { ctx, parent, origin, adapter, root } = await fixture()
+    const workspace = await installWorkspace(ctx, origin, [parent.id])
+    const outside = join(root, 'independent')
+    await mkdir(outside)
+    const signal = new AbortController().signal
+    const started = await ctx.subagents.startActivation({
+      delivery: 'caller', provider: 'spawn', label: 'independent child', parent, cwd: outside,
+      prompt: [{ type: 'text', text: 'child' }], signal,
+    })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() })
+    const requestsBefore = adapter.requests.length
+    const moved = join(root, 'moved')
+    await mkdir(moved)
+    workspace.path = await realpath(moved)
+    workspace.previousPaths.push(await realpath(origin))
+
+    await ctx.subagents.sendMessage(parent, started.childId, [{ type: 'text', text: 'continue' }], { signal })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() })
+    expect(adapter.requests.length).toBeGreaterThan(requestsBefore)
+    using observed = await ctx.sessionQuery.observeSession(started.childId)
+    const last = observed.events.findLast(event => event.type === 'workspace-root/change')
+    expect(last?.data).toMatchObject({ cwd: await realpath(outside) })
   })
 })
