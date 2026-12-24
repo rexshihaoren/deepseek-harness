@@ -33,6 +33,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** The requested directory cannot back a Workspace. */
     'workspace/invalid-path': { readonly path: string }
+    /** Another Workspace already owns the requested canonical directory. */
+    'workspace/path-conflict': { readonly path: string; readonly ownerWorkspaceId: WorkspaceId }
     /** Another Workspace already uses the requested name. */
     'workspace/name-conflict': { readonly name: string }
     /**
@@ -88,6 +90,22 @@ export interface WorkspaceCreateValue {
 export interface WorkspaceRenameRequest {
   readonly workspaceId: WorkspaceId
   readonly title: string
+}
+
+/** Workspace canonical directory relocation. */
+export interface WorkspaceRelocateRequest {
+  readonly workspaceId: WorkspaceId
+  readonly path: string
+}
+
+/** Atomic batch Workspace canonical directory relocation. */
+export interface WorkspaceRelocateBatchRequest {
+  readonly entries: readonly WorkspaceRelocateRequest[]
+}
+
+/** Relocated Workspace rows returned in request order. */
+export interface WorkspaceRelocateBatchValue {
+  readonly workspaces: readonly WorkspaceView[]
 }
 
 /** Workspace mutation returning the complete changed row. */

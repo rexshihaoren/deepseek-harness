@@ -3,15 +3,17 @@
  * @module @deepseek-ai/dsh-working-directory
  */
 
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-fs'
+import { FsError, type FsInfo, type FsTarget } from '@deepseek-ai/dsh-fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-session-query'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { WorkingDirectoryError } from './error.ts'
 import type { WorkingDirectoryHost } from './types.ts'
 
@@ -46,6 +48,20 @@ declare module '@deepseek-ai/cordis' {
       },
       next: () => Promise<string>,
     ): Promise<string>
+    /**
+     * Supply fallback directories when neither the recorded directory nor the
+     * project root is usable. A listener prepends absolute paths to the result
+     * of `next()`, which defaults to the owning Workspace's path or an empty
+     * list. The first existing candidate wins, excluding former roots of that
+     * Workspace. A rejection fails recovery without changing the Session.
+     * @param request - Session identity, immutable header, unavailable current directory, and cancellation.
+     * @param next - delegate to the remaining recovery providers.
+     * @mode waterfall
+     */
+    'working-directory/recover'(
+      request: { sessionId: SessionId; header: SessionHeader; current: string; signal: AbortSignal },
+      next: () => Promise<readonly string[]>,
+    ): Promise<readonly string[]>
   }
   interface Context {
     workingDirectory: WorkingDirectoryService
@@ -98,10 +114,69 @@ declare module '@deepseek-ai/dsh-session/types' {
   }
 }
 
+/** Recovery policy when neither the current directory, the project root, nor any recovery candidate exists. */
+export type MissingOriginalFallback = 'error' | 'ancestor'
+
 /** Deployment default for Sessions without an original project directory. */
 export interface Config {
   /** Absolute execution-world fallback directory; omitted values use the launch directory. */
   defaultDirectory?: string
+  /**
+   * Recovery policy when neither the current directory, the original project directory, nor any
+   * `working-directory/recover` candidate exists. `'error'` (default) rejects with
+   * `WORKING_DIRECTORY_UNAVAILABLE` to preserve `workspace-write` confinement; `'ancestor'` walks
+   * `dirname()` ancestors of the missing project root and then tries `defaultDirectory`.
+   */
+  missingOriginalFallback?: MissingOriginalFallback
+}
+
+type DirectorySelection =
+  | { kind: 'current' | 'relocated' | 'recovered'; path: string }
+  | { kind: 'unavailable'; path: string; project: string }
+
+/** Failure used when neither the current directory nor the project root can be selected. */
+function unavailableDirectory(project: string, current: string): WorkingDirectoryError {
+  return new WorkingDirectoryError(
+    `working-directory: directory does not exist: ${JSON.stringify(project)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
+    'WORKING_DIRECTORY_UNAVAILABLE',
+  )
+}
+
+/** Walk `dirname()` ancestors of `path` up to the filesystem root without repeating `path` itself. */
+function ancestorDirectories(path: string): string[] {
+  const ancestors: string[] = []
+  let current = path
+  while (true) {
+    const parent = dirname(current)
+    if (parent === current) break
+    ancestors.push(parent)
+    current = parent
+  }
+  return ancestors
+}
+
+/**
+ * Whether `path` is `root` or a directory inside it.
+ * @param path - candidate directory.
+ * @param root - directory that may contain `path`.
+ * @returns true when the two paths name the same directory or `path` is nested under `root`.
+ */
+function isSameOrWithin(path: string, root: string): boolean {
+  if (path === root) return true
+  const nested = relative(root, path)
+  return nested !== '' && nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested)
+}
+
+/**
+ * Whether `path` names a former Workspace root or a directory that lived under one.
+ * The Workspace's current path stays eligible even when it sits under a former root.
+ * @param path - directory spelling or canonical path under inspection.
+ * @param workspace - relocated Workspace that owns the Session or one of its ancestors.
+ * @returns true when the path must not be reused as the Session directory.
+ */
+function isDisplacedPath(path: string, workspace: Workspace): boolean {
+  if (isSameOrWithin(path, workspace.path)) return false
+  return workspace.previousPaths.some(root => isSameOrWithin(path, root))
 }
 
 /**
@@ -118,10 +193,13 @@ export class WorkingDirectoryService extends Service {
 
   static Config: z<Config> = z.object({
     defaultDirectory: z.string(),
+    missingOriginalFallback: z.union(['error', 'ancestor']),
   })
 
   /** Absolute deployment fallback for Sessions with no recorded original directory. */
   readonly defaultDirectory: string
+  /** Recovery policy when no recorded, relocated, or provider-supplied directory exists. */
+  readonly missingOriginalFallback: MissingOriginalFallback
   private readonly pending = new WeakMap<Session, Promise<void>>()
   private readonly operations = new Set<Promise<unknown>>()
   private readonly lifecycle = new AbortController()
@@ -134,6 +212,7 @@ export class WorkingDirectoryService extends Service {
     const directory = config.defaultDirectory ?? process.cwd()
     if (!isAbsolute(directory)) throw new Error('working-directory: defaultDirectory must be absolute')
     this.defaultDirectory = directory
+    this.missingOriginalFallback = config.missingOriginalFallback ?? 'error'
   }
 
   protected async [Service.init](): Promise<void> {
@@ -191,39 +270,71 @@ export class WorkingDirectoryService extends Service {
   }
 
   /**
-   * Validate the current directory and restore the original project when it disappeared.
+   * Keep the recorded directory if usable. A relocated Workspace replaces its
+   * former roots and the directories under those roots, not an independent
+   * Session directory such as a worktree. An unattached descendant, such as a
+   * subagent child, keeps an independent directory and otherwise rejects
+   * instead of resuming in a former root. If the directory is missing, try the
+   * project root (relocated when applicable), then `working-directory/recover`
+   * candidates, and when configured with `missingOriginalFallback: 'ancestor'`,
+   * walk up to the nearest existing ancestor and `defaultDirectory`.
    * @param agent - live or unpublished Agent owning the Session.
    * @param signal - cancellation for filesystem inspection.
-   * @returns the existing directory; a recovery is committed before fulfillment in one event, which keeps the
-   *   execution host the Session selected. A recovery on an execution host queues no notice, because the notice
-   *   would report local directories the Session's tool calls do not use. A notice failure is warned without
-   *   reverting the committed state.
-   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also
-   *   unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.
+   * @returns the existing directory; a recovery or relocation is committed before fulfillment in one event,
+   *   which keeps the execution host the Session selected. A commit on an execution host queues no notice,
+   *   because the notice would report local directories the Session's tool calls do not use. A notice failure
+   *   is warned without reverting the committed state.
+   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when no eligible directory
+   *   exists, an unattached descendant would resume in a former Workspace root, or the service is
+   *   disposed, or the rejection of a `working-directory/access` or `working-directory/recover`
+   *   listener. Filesystem faults and cancellation propagate.
    */
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
       const current = this.get(agent.session)
-      const target = await this.ctx.fs.resolve(current, { signal: control })
-      const info = await this.ctx.fs.stat(target, control)
+      const selected = await this.selectDirectory(agent.session.header, current, control, agent)
       control.throwIfAborted()
       agent.ctx.fiber.assertActive()
-      if (info?.type === 'directory') {
+      if (selected.kind === 'unavailable') {
+        throw unavailableDirectory(selected.project, current)
+      }
+      if (selected.kind === 'current') {
         if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
           agent.session.append('workspace-root/change', { cwd: current })
         }
         return current
       }
-      const original = agent.session.header.cwd ?? this.defaultDirectory
-      const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(
-        `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
-        'WORKING_DIRECTORY_UNAVAILABLE',
-      ))
-      // The recovery keeps the selected execution host, so a Session whose calls run on a host is not returned to
-      // this machine by a directory that disappeared.
-      this.commit(agent, restored, true, control, this.host(agent.session) ?? null)
-      return restored
+      // Recovery and relocation keep the selected execution host, so a Session whose calls run on a host is not
+      // returned to this machine by a local directory change.
+      this.commit(agent, selected.path, selected.kind === 'recovered', control, this.host(agent.session) ?? null)
+      return selected.path
     }))
+  }
+
+  /**
+   * Select the same directory as {@link ensure} for read-only inspection without
+   * committing a change or queuing a notice.
+   * @param header - immutable Session header.
+   * @param recorded - last projected working directory, when known.
+   * @param signal - cancellation for filesystem inspection.
+   * @returns the selected directory. If none exists, returns the relocated Workspace's
+   *   current path, or `recorded ?? header.cwd ?? this.defaultDirectory` without relocation.
+   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` instead of returning
+   *   a relocated path that now points back to a former root, or a former root that an unattached
+   *   descendant would otherwise reuse.
+   */
+  async resolveDirectory(
+    header: SessionHeader,
+    recorded?: string | null,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const control = signal === undefined
+      ? this.lifecycle.signal
+      : AbortSignal.any([this.lifecycle.signal, signal])
+    const current = recorded ?? header.cwd ?? this.defaultDirectory
+    const selected = await this.track(this.selectDirectory(header, current, control))
+    control.throwIfAborted()
+    return selected.path
   }
 
   /**
@@ -286,20 +397,153 @@ export class WorkingDirectoryService extends Service {
     }))
   }
 
-  private async directory(
-    path: string,
-    cwd: string,
+  private async probeDirectory(path: string, signal: AbortSignal, cwd = path): Promise<string | undefined> {
+    signal.throwIfAborted()
+    let target: FsTarget
+    let info: FsInfo | undefined
+    try {
+      target = await this.ctx.fs.resolve(path, { cwd, signal })
+      signal.throwIfAborted()
+      info = await this.ctx.fs.stat(target, signal)
+    } catch (error) {
+      if (!(error instanceof FsError) || error.code !== 'FS_NOT_FOUND') throw error
+      signal.throwIfAborted()
+      return undefined
+    }
+    signal.throwIfAborted()
+    return info?.type === 'directory' ? this.ctx.fs.processPath(target) : undefined
+  }
+
+  private async selectDirectory(
+    header: SessionHeader,
+    current: string,
     signal: AbortSignal,
-    missing = (): WorkingDirectoryError => new WorkingDirectoryError(
+    agent?: Agent,
+  ): Promise<DirectorySelection> {
+    const assertActive = () => {
+      signal.throwIfAborted()
+      agent?.ctx.fiber.assertActive()
+    }
+    assertActive()
+    const workspaces = this.ctx.get('workspaceRegistry')?.list()
+    const owner = await this.relocationOwner(header, workspaces, signal)
+    const relocated = owner !== undefined && owner.workspace.previousPaths.length > 0 ? owner.workspace : undefined
+    const descendant = relocated !== undefined && owner !== undefined && owner.descendant
+    const project = relocated?.path ?? header.cwd ?? this.defaultDirectory
+    const seen = new Set<string>()
+    const probe = async (path: string) => {
+      assertActive()
+      if (path.length === 0 || seen.has(path)) return undefined
+      seen.add(path)
+      // A displaced spelling stays displaced even if the old directory is recreated or replaced by a link.
+      const displacedSpelling = relocated !== undefined && isDisplacedPath(path, relocated)
+      const canonical = displacedSpelling ? path : await this.probeDirectory(path, signal)
+      if (canonical === undefined) return undefined
+      // An accounted header names its Workspace, not a worktree selected independently of the project.
+      const headerAlias = relocated !== undefined && !descendant && path === header.cwd && path !== project
+      return {
+        path: canonical,
+        displaced: (relocated !== undefined && isDisplacedPath(canonical, relocated))
+          || (headerAlias && canonical !== project),
+      }
+    }
+
+    const recorded = await probe(current)
+    if (recorded !== undefined && !recorded.displaced) return { kind: 'current', path: current }
+    if (descendant) {
+      if (recorded?.displaced === true) {
+        throw new WorkingDirectoryError(
+          `working-directory: directory ${JSON.stringify(current)} belongs to a former Workspace root and cannot be reused by this Session`,
+          'WORKING_DIRECTORY_UNAVAILABLE',
+        )
+      }
+      throw unavailableDirectory(project, current)
+    }
+    const kind = recorded === undefined ? 'recovered' : 'relocated'
+    const restored = current === project ? recorded : await probe(project)
+    if (restored !== undefined && !restored.displaced) return { kind, path: restored.path }
+
+    assertActive()
+    const candidates = await this.ctx.waterfall(
+      'working-directory/recover',
+      { sessionId: header.id, header, current, signal },
+      () => {
+        const workspace = relocated ?? workspaces?.find(candidate => candidate.sessionIds.includes(header.id))
+        return Promise.resolve(workspace === undefined ? [] : [workspace.path])
+      },
+    )
+    for (const candidate of candidates) {
+      const resolved = await probe(candidate)
+      if (resolved !== undefined && !resolved.displaced) return { kind, path: resolved.path }
+    }
+    assertActive()
+    if (restored?.displaced) {
+      throw new WorkingDirectoryError(
+        `working-directory: relocated Workspace directory ${JSON.stringify(project)} points to former root ${JSON.stringify(restored.path)}`,
+        'WORKING_DIRECTORY_UNAVAILABLE',
+      )
+    }
+    if (this.missingOriginalFallback === 'ancestor') {
+      for (const fallback of [...ancestorDirectories(project), this.defaultDirectory]) {
+        const resolved = await probe(fallback)
+        if (resolved !== undefined && !resolved.displaced) return { kind: 'recovered', path: resolved.path }
+      }
+    }
+    return { kind: 'unavailable', project, path: relocated === undefined ? current : project }
+  }
+
+  /**
+   * Find the relocated or owning Workspace for a Session, including an unattached descendant.
+   * Direct members resolve from `sessionIds`. Descendants resolve from `parentSession`, then from
+   * `sessionQuery` lineage when that service is mounted.
+   * @param header - Session whose Workspace ownership is requested.
+   * @param workspaces - current Workspace list, or undefined when the registry is absent.
+   * @param signal - cancellation for lineage inspection.
+   * @returns the owning Workspace and whether the Session is an unattached descendant, or undefined.
+   */
+  private async relocationOwner(
+    header: SessionHeader,
+    workspaces: readonly Workspace[] | undefined,
+    signal: AbortSignal,
+  ): Promise<{ workspace: Workspace; descendant: boolean } | undefined> {
+    if (workspaces === undefined || workspaces.length === 0) return undefined
+    const direct = workspaces.find(workspace => workspace.sessionIds.includes(header.id))
+    if (direct !== undefined) return { workspace: direct, descendant: false }
+    const parentSession = header.parentSession
+    if (parentSession === undefined) return undefined
+    for (const ancestorId of await this.ancestorSessionIds(header, parentSession, signal)) {
+      const workspace = workspaces.find(candidate => candidate.sessionIds.includes(ancestorId))
+      if (workspace !== undefined) return { workspace, descendant: true }
+    }
+    return undefined
+  }
+
+  /**
+   * Collect ancestor Session ids from the immediate parent outward.
+   * When `sessionQuery` is absent, only the header's direct `parentSession` is available.
+   * @param header - descendant Session header.
+   * @param parentSession - direct parent already read from `header`.
+   * @param signal - cancellation for lineage inspection.
+   * @returns ancestor ids, nearest first.
+   */
+  private async ancestorSessionIds(
+    header: SessionHeader,
+    parentSession: SessionId,
+    signal: AbortSignal,
+  ): Promise<readonly SessionId[]> {
+    const query = this.ctx.get('sessionQuery')
+    if (query === undefined) return [parentSession]
+    const trace = await query.traceSession(header.id, signal)
+    return trace.ancestors.map(ancestor => ancestor.header.id)
+  }
+
+  private async directory(path: string, cwd: string, signal: AbortSignal): Promise<string> {
+    const resolved = await this.probeDirectory(path, signal, cwd)
+    if (resolved !== undefined) return resolved
+    throw new WorkingDirectoryError(
       `working-directory: directory does not exist: ${JSON.stringify(path)}`,
       'WORKING_DIRECTORY_NOT_FOUND',
-    ),
-  ): Promise<string> {
-    const target = await this.ctx.fs.resolve(path, { cwd, signal })
-    const info = await this.ctx.fs.stat(target, signal)
-    signal.throwIfAborted()
-    if (info?.type !== 'directory') throw missing()
-    return this.ctx.fs.processPath(target)
+    )
   }
 
   private commit(
@@ -371,9 +615,14 @@ export class WorkingDirectoryService extends Service {
       agent.ctx.fiber.assertActive()
       return action(control)
     })
+    const settled = this.track(operation)
+    this.pending.set(session, settled.then(() => {}, () => {}))
+    return settled
+  }
+
+  private track<T>(operation: Promise<T>): Promise<T> {
     const settled = operation.finally(() => this.operations.delete(settled))
     this.operations.add(settled)
-    this.pending.set(session, settled.then(() => {}, () => {}))
     return settled
   }
 }

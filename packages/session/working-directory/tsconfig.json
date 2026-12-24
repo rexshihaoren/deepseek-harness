@@ -27,6 +27,12 @@
       "path": "../session-projection"
     },
     {
+      "path": "../../session-query/session-query"
+    },
+    {
+      "path": "../../workspace/workspace"
+    },
+    {
       "path": "../../../vendor/schemastery"
     },
     {

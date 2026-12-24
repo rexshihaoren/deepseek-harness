@@ -34,7 +34,7 @@ export interface ReclamationHost {
   /**
    * Inspect and, when eligible and admitted, remove the checkout without force. Rejects on Git failure.
    */
-  removeCheckout(request: CreatedWorktree, signal: AbortSignal, admit: () => boolean): Promise<boolean>
+  removeCheckout(request: CreatedWorktree, signal: AbortSignal, admit: () => boolean, sessionId: SessionId): Promise<boolean>
 }
 
 /** The wire values cleanup reads from an observation; the service injects every owner, so each is always present. */
@@ -155,7 +155,7 @@ export class WorktreeReclamation {
       if (attempt.cancelled || !await this.unused(candidate, sessionId)) {
         attempt.status = 'retained'
       } else {
-        attempt.status = await this.remove(candidate, attempt) ? 'removed' : 'retained'
+        attempt.status = await this.remove(candidate, attempt, sessionId) ? 'removed' : 'retained'
       }
     } catch (error: unknown) {
       attempt.status = 'failed'
@@ -173,10 +173,10 @@ export class WorktreeReclamation {
    * competing operations settled. A Session has one attempt and unarchiving
    * awaits it, so removals of one path never overlap.
    */
-  private async remove(worktree: CreatedWorktree, attempt: Attempt): Promise<boolean> {
+  private async remove(worktree: CreatedWorktree, attempt: Attempt, sessionId: SessionId): Promise<boolean> {
     const operation = this.host.exclusiveCheckout(worktree.path, async () => {
       if (attempt.cancelled || !await this.unused(worktree, undefined)) return false
-      return await this.host.removeCheckout(worktree, this.lifetime.signal, () => !attempt.cancelled)
+      return await this.host.removeCheckout(worktree, this.lifetime.signal, () => !attempt.cancelled, sessionId)
     })
     this.removing.set(worktree.path, operation.then(() => {}, () => {}))
     try {

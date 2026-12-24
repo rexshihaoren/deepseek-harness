@@ -206,6 +206,22 @@ describe('SessionSkillCatalog', () => {
     expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', scope: undefined })
   })
 
+  it('uses workingDirectory.resolveDirectory for cold sessions in relocated workspaces', async () => {
+    const ctx = await context()
+    const sessionId = brandString<SessionId>('cold-relocated-skills')
+    const obs = observation(sessionId, { cwd: '/old/vault', workingDirectory: '/old/vault' })
+    ctx.provide('sessionQuery', { observeSession: () => Promise.resolve(obs) } as never)
+    const resolveDirectory = vi.spyOn(ctx.workingDirectory, 'resolveDirectory').mockResolvedValueOnce('/new/vault')
+    const list = vi.fn(() => Promise.resolve([]))
+    ctx.provide('skills', { list } as never)
+    const catalog = new SessionSkillCatalog(ctx)
+
+    const signal = new AbortController().signal
+    await expect(catalog.list({ sessionId }, signal)).resolves.toEqual({ skills: [] })
+    expect(resolveDirectory).toHaveBeenCalledWith(obs.header, '/old/vault', signal)
+    expect(list).toHaveBeenCalledWith({ cwd: '/new/vault', scope: undefined })
+  })
+
   it.each([
     {
       error: new SessionQueryError(

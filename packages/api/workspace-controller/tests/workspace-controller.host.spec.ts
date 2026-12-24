@@ -622,6 +622,97 @@ describe('WorkspaceController follow', () => {
   })
 })
 
+describe('workspace relocation commands', () => {
+  it('relocates a Workspace, emits an upsert frame, and maps structured errors while preserving storage failures', async () => {
+    const { controller, ctx, root } = await harness()
+    const abort = new AbortController()
+    const iterator = controller.follow(abort.signal)[Symbol.asyncIterator]()
+    await nextFrame(iterator)
+
+    const dirA = stageDir(root, 'reloc-a')
+    const dirB = stageDir(root, 'reloc-b')
+    const dirC = stageDir(root, 'reloc-c')
+    const createdA = await controller.create({ path: dirA })
+    await nextFrame(iterator)
+    await nextFrame(iterator)
+    const createdB = await controller.create({ path: dirB })
+    await nextFrame(iterator)
+    await nextFrame(iterator)
+
+    const relocated = await controller.relocate({
+      workspaceId: createdA.workspace.workspaceId,
+      path: dirC,
+    })
+    expect(relocated.workspace.path).toBe(dirC)
+    await expect(nextFrame(iterator)).resolves.toMatchObject({
+      type: 'upsert',
+      workspace: { workspaceId: createdA.workspace.workspaceId, path: dirC },
+    })
+
+    await expect(controller.relocate({
+      workspaceId: brandString<WorkspaceId>('unknown-ws'),
+      path: dirA,
+    })).rejects.toMatchObject({ code: 'workspace/not-found' })
+
+    await expect(controller.relocate({
+      workspaceId: createdA.workspace.workspaceId,
+      path: dirB,
+    })).rejects.toMatchObject({
+      code: 'workspace/path-conflict',
+      details: { path: dirB, ownerWorkspaceId: createdB.workspace.workspaceId },
+    })
+
+    await expect(controller.relocate({
+      workspaceId: createdA.workspace.workspaceId,
+      path: join(root, 'does-not-exist'),
+    })).rejects.toMatchObject({ code: 'workspace/invalid-path' })
+
+    const storageFault = new Error('disk full')
+    vi.spyOn(ctx.workspaceRegistry, 'relocate').mockRejectedValueOnce(storageFault)
+    await expect(controller.relocate({
+      workspaceId: createdA.workspace.workspaceId,
+      path: dirA,
+    })).rejects.toBe(storageFault)
+
+    abort.abort()
+    await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
+  })
+
+  it('relocates multiple Workspaces in one batch and maps batch errors cleanly', async () => {
+    const { controller, root } = await harness()
+    const dirA = stageDir(root, 'batch-a')
+    const dirB = stageDir(root, 'batch-b')
+    const dirC = stageDir(root, 'batch-c')
+    const dirD = stageDir(root, 'batch-d')
+    const a = await controller.create({ path: dirA })
+    const b = await controller.create({ path: dirB })
+
+    const result = await controller.relocateBatch({
+      entries: [
+        { workspaceId: a.workspace.workspaceId, path: dirC },
+        { workspaceId: b.workspace.workspaceId, path: dirD },
+      ],
+    })
+    expect(result.workspaces.map(w => w.path)).toEqual([dirC, dirD])
+
+    await expect(controller.relocateBatch({
+      entries: [
+        { workspaceId: a.workspace.workspaceId, path: dirA },
+        { workspaceId: a.workspace.workspaceId, path: dirB },
+      ],
+    })).rejects.toMatchObject({ code: 'gateway/bad-request' })
+
+    await expect(controller.relocateBatch({
+      entries: [
+        { workspaceId: a.workspace.workspaceId, path: dirD },
+      ],
+    })).rejects.toMatchObject({
+      code: 'workspace/path-conflict',
+      details: { path: dirD, ownerWorkspaceId: b.workspace.workspaceId },
+    })
+  })
+})
+
 describe('first-use Remote', () => {
   it('reuses an initialized Workspace without looking up system Documents', async () => {
     const { controller, ctx, root } = await harness({ systemDocuments: true })

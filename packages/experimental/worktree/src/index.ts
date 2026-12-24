@@ -4,6 +4,7 @@
  * removed checkout.
  */
 
+import { join, relative } from 'node:path'
 import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -162,7 +163,7 @@ export class WorktreeService extends Service {
       const reclamation = new WorktreeReclamation(scope, {
         retainOnArchive: () => this.config.retainOnArchive.get(),
         exclusiveCheckout: (path, body) => this.exclusiveCheckout(path, body),
-        removeCheckout: (request, signal, admit) => this.removeCheckout(request, signal, admit),
+        removeCheckout: (request, signal, admit, sessionId) => this.removeCheckout(request, signal, admit, sessionId),
       }, this.projection)
       this.reclamation = reclamation
       scope.effect(() => () => { this.reclamation = undefined })
@@ -230,7 +231,12 @@ export class WorktreeService extends Service {
   ): Promise<RestoredWorktree> {
     const operationSignal = signal === undefined ? this.lifetime.signal : AbortSignal.any([this.lifetime.signal, signal])
     operationSignal.throwIfAborted()
-    const operation = this.exclusiveCheckout(request.path, () => this.restoreCheckout(agent, request, operationSignal, onPhase))
+    const resolved = this.relocateWorktreeRequest(agent.session.id, request)
+    const displacedPath = resolved.path === request.path ? undefined : request.path
+    const operation = this.exclusiveCheckout(
+      resolved.path,
+      () => this.restoreCheckout(agent, resolved, operationSignal, onPhase, displacedPath),
+    )
     this.pending.add(operation)
     try {
       return await operation
@@ -310,14 +316,47 @@ export class WorktreeService extends Service {
    * inspection bounds it to a clean checkout of the configured pool registered
    * on the recorded branch. A rejection can leave a partial directory; the branch stays.
    */
-  private async removeCheckout(request: RestoreWorktreeRequest, signal: AbortSignal, admit: () => boolean): Promise<boolean> {
+  private async removeCheckout(
+    request: RestoreWorktreeRequest,
+    signal: AbortSignal,
+    admit: () => boolean,
+    sessionId: SessionId,
+  ): Promise<boolean> {
     const control = AbortSignal.any([this.lifetime.signal, signal])
     control.throwIfAborted()
-    const policy: SandboxExecutionPolicy = { mode: 'danger-full-access', workspaceRoot: request.repositoryRoot }
+    const resolved = this.relocateWorktreeRequest(sessionId, request)
+    const policy: SandboxExecutionPolicy = { mode: 'danger-full-access', workspaceRoot: resolved.repositoryRoot }
     const git = { read: this.gitRunner(policy, control), scan: this.gitScanner(policy, control) }
-    const operation = removeCheckout(this.ctx, this.config.directory, request, git, control, admit)
+    const operation = removeCheckout(this.ctx, this.config.directory, resolved, git, control, admit)
     this.pending.add(operation)
     try { return await operation } finally { this.pending.delete(operation) }
+  }
+
+  /**
+   * Follow a relocated Workspace when a recorded worktree's `repositoryRoot` was displaced
+   * by `WorkspaceRegistry.relocate`, keeping unrelated checkouts untouched.
+   */
+  private resolveRepositoryRoot(sessionId: SessionId, repositoryRoot: string): string {
+    const workspaces = this.ctx.get('workspaceRegistry')?.list()
+    const relocated = workspaces?.find(workspace =>
+      workspace.sessionIds.includes(sessionId) && workspace.previousPaths.includes(repositoryRoot))
+    return relocated?.path ?? repositoryRoot
+  }
+
+  /**
+   * Rebase a recorded worktree entry onto the relocated repository root; an in-repo
+   * checkout moves with its repository while an out-of-tree path keeps its own spelling.
+   */
+  private relocateWorktreeRequest<T extends { readonly repositoryRoot: string; readonly path: string }>(
+    sessionId: SessionId,
+    request: T,
+  ): T {
+    const repositoryRoot = this.resolveRepositoryRoot(sessionId, request.repositoryRoot)
+    if (repositoryRoot === request.repositoryRoot) return request
+    const path = within(request.repositoryRoot, request.path)
+      ? join(repositoryRoot, relative(request.repositoryRoot, request.path))
+      : request.path
+    return { ...request, repositoryRoot, path }
   }
 
   private exclusiveCheckout<T>(path: string, body: () => Promise<T>): Promise<T> {
@@ -367,7 +406,8 @@ export class WorktreeService extends Service {
   private recordedWorktree(session: Session, directory: string): CreatedWorktree | EnteredWorktree | undefined {
     const state = this.projection.stateOf(session)
     let found: CreatedWorktree | EnteredWorktree | undefined
-    for (const worktree of [...state.entered, ...state.created.map(creation => creation.worktree)]) {
+    for (const raw of [...state.entered, ...state.created.map(creation => creation.worktree)]) {
+      const worktree = this.relocateWorktreeRequest(session.id, raw)
       if (within(worktree.path, directory) && (found === undefined || worktree.path.length >= found.path.length)) found = worktree
     }
     return found
@@ -456,6 +496,7 @@ export class WorktreeService extends Service {
     { path, branch, baseCommit, repositoryRoot }: RestoreWorktreeRequest,
     signal: AbortSignal,
     onPhase: ((phase: Exclude<CreateWorktreePhase, 'fetch'>) => void) | undefined,
+    displacedPath?: string,
   ): Promise<RestoredWorktree> {
     onPhase?.('prepare')
     const policy = this.sourcePolicy(agent.session, repositoryRoot)
@@ -470,11 +511,11 @@ export class WorktreeService extends Service {
     await assertBranchName(run, repositoryRoot, branch, 'worktree branch')
     await run(repositoryRoot, ['rev-parse', '--verify', '--end-of-options', `${baseCommit}^{commit}`])
     const scan = this.gitScanner(policy, signal)
-    const fields = await registration(this.ctx, repositoryRoot, identity.target, scan, signal)
-    if (fields !== undefined) {
-      if (fields.some(field => field === 'locked' || field.startsWith('locked '))) throw new WorktreeError(`worktree is locked: ${path}`, 'WORKTREE_LOCKED')
-      if (await this.ctx.fs.lstat(path, undefined, signal) !== undefined) throw new WorktreeError(`worktree path already exists: ${path}`, 'WORKTREE_ALREADY_EXISTS')
-      await run(repositoryRoot, ['worktree', 'remove', '--', path])
+    const clearedCurrent = await this.clearMissingRegistration(repositoryRoot, path, identity.target, run, scan, signal)
+    if (!clearedCurrent && displacedPath !== undefined) {
+      // Moving the repository leaves Git's worktree registration pointing at the former path.
+      const staleTarget = await this.ctx.fs.resolve(displacedPath, { signal })
+      await this.clearMissingRegistration(repositoryRoot, displacedPath, staleTarget, run, scan, signal)
     }
     const existing = await run(repositoryRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], [0, 1])
     const branchRecreated = existing.exitCode !== 0
@@ -492,6 +533,30 @@ export class WorktreeService extends Service {
     } catch (error) {
       throw retainedFailure(`Could not restore worktree ${branch} at ${path}. Any created checkout and branch are retained.`, error, signal)
     }
+  }
+
+  /**
+   * Remove an unlocked Git worktree registration whose checkout directory is gone;
+   * returns whether a matching registration was present and removed.
+   */
+  private async clearMissingRegistration(
+    repositoryRoot: string,
+    checkoutPath: string,
+    target: Awaited<ReturnType<Context['fs']['resolve']>>,
+    run: ReturnType<WorktreeService['gitRunner']>,
+    scan: GitScan,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const fields = await registration(this.ctx, repositoryRoot, target, scan, signal)
+    if (fields === undefined) return false
+    if (fields.some(field => field === 'locked' || field.startsWith('locked '))) {
+      throw new WorktreeError(`worktree is locked: ${checkoutPath}`, 'WORKTREE_LOCKED')
+    }
+    if (await this.ctx.fs.lstat(checkoutPath, undefined, signal) !== undefined) {
+      throw new WorktreeError(`worktree path already exists: ${checkoutPath}`, 'WORKTREE_ALREADY_EXISTS')
+    }
+    await run(repositoryRoot, ['worktree', 'remove', '--', checkoutPath])
+    return true
   }
 
   /**

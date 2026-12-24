@@ -6301,6 +6301,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'readonly missingOriginalFallback: MissingOriginalFallback',
+        description: 'Recovery policy when no recorded, relocated, or provider-supplied directory exists.',
+        parameters: [],
+      },
+      {
         signature: 'get(session: Session): string',
         description: 'Read the committed directory without filesystem I/O: where relative paths resolve, and the workspace root of everything that follows the Session\'s checkout.',
         parameters: [{ name: 'session', description: 'Session whose directory is requested.' }],
@@ -6314,10 +6319,17 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'ensure(agent: Agent, signal?: AbortSignal): Promise<string>',
-        description: 'Validate the current directory and restore the original project when it disappeared.',
+        description: 'Keep the recorded directory if usable. A relocated Workspace replaces its former roots and the directories under those roots, not an independent Session directory such as a worktree. An unattached descendant, such as a subagent child, keeps an independent directory and otherwise rejects instead of resuming in a former root. If the directory is missing, try the project root (relocated when applicable), then `working-directory/recover` candidates, and when configured with `missingOriginalFallback: \'ancestor\'`, walk up to the nearest existing ancestor and `defaultDirectory`.',
         parameters: [{ name: 'agent', description: 'live or unpublished Agent owning the Session.' }, { name: 'signal', description: 'cancellation for filesystem inspection.' }],
-        returns: 'the existing directory; a recovery is committed before fulfillment in one event, which keeps the execution host the Session selected. A recovery on an execution host queues no notice, because the notice would report local directories the Session\'s tool calls do not use. A notice failure is warned without reverting the committed state.',
-        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.'],
+        returns: 'the existing directory; a recovery or relocation is committed before fulfillment in one event, which keeps the execution host the Session selected. A commit on an execution host queues no notice, because the notice would report local directories the Session\'s tool calls do not use. A notice failure is warned without reverting the committed state.',
+        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when no eligible directory exists, an unattached descendant would resume in a former Workspace root, or the service is disposed, or the rejection of a `working-directory/access` or `working-directory/recover` listener. Filesystem faults and cancellation propagate.'],
+      },
+      {
+        signature: 'async resolveDirectory( header: SessionHeader, recorded?: string | null, signal?: AbortSignal, ): Promise<string>',
+        description: 'Select the same directory as ensure for read-only inspection without committing a change or queuing a notice.',
+        parameters: [{ name: 'header', description: 'immutable Session header.' }, { name: 'recorded', description: 'last projected working directory, when known.' }, { name: 'signal', description: 'cancellation for filesystem inspection.' }],
+        returns: 'the selected directory. If none exists, returns the relocated Workspace\'s current path, or `recorded ?? header.cwd ?? this.defaultDirectory` without relocation.',
+        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` instead of returning a relocated path that now points back to a former root, or a former root that an unattached descendant would otherwise reuse.'],
       },
       {
         signature: 'set(agent: Agent, path: string, signal?: AbortSignal, host?: WorkingDirectoryHost | null): Promise<string>',
@@ -6376,6 +6388,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Rename one Workspace to a unique non-blank title.',
         parameters: [{ name: 'request', description: 'Workspace identity and proposed title.' }],
         returns: 'the updated Workspace projection.',
+      },
+      {
+        signature: '@Remote(\'relocate\') relocate(request: WorkspaceRelocateRequest): Promise<WorkspaceValue>',
+        description: 'Point one Workspace at another existing directory while preserving its identity, display order, and accounted Sessions.',
+        parameters: [{ name: 'request', description: 'Workspace identity and destination directory.' }],
+        returns: 'the updated Workspace projection.',
+      },
+      {
+        signature: '@Remote(\'relocateBatch\') relocateBatch(request: WorkspaceRelocateBatchRequest): Promise<WorkspaceRelocateBatchValue>',
+        description: 'Point multiple Workspaces at new existing directories in one pre-validated batch.',
+        parameters: [{ name: 'request', description: 'Workspace identities and destination directories.' }],
+        returns: 'the updated Workspace projections in request order.',
       },
       {
         signature: '@Remote(\'delete\') delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>',
@@ -6518,6 +6542,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Delete one workspace registration while retaining its directory and every session log. The durable order is updated before the table deletion; a failed table write restores the prior order and keeps the entity published. Unknown ids are an idempotent no-op for domain callers.',
         parameters: [{ name: 'id', description: 'Workspace registration to remove.' }],
         returns: '`true` when a record was deleted, `false` when it was unknown.',
+      },
+      {
+        signature: 'relocate(id: WorkspaceId, path: string): Promise<Workspace>',
+        description: 'Move one Workspace\'s stored directory to another existing path. Rejects with WorkspaceNotFoundError when the id is unknown, WorkspacePathConflictError when another Workspace already owns the canonical path, or WorkspaceInvalidPathError when the path is not an existing directory. The prior canonical path is retained in `previousPaths` so already accounted Sessions keep membership even if the old directory still exists or reappears later.',
+        parameters: [{ name: 'id', description: 'Workspace registration to rewrite.' }, { name: 'path', description: 'Existing directory in a fully qualified path spelling.' }],
+        returns: 'the relocated Workspace.',
+      },
+      {
+        signature: 'relocateBatch(entries: readonly WorkspaceRelocateEntry[]): Promise<Workspace[]>',
+        description: 'Relocate multiple Workspaces together in one pre-validated serialized operation, supporting parent-directory renames, path swaps, and chains. Validates every id, destination, collision, and accounted Session header before any record is written; a mid-batch write failure rolls back already updated records in reverse order before rejecting.',
+        parameters: [{ name: 'entries', description: 'Workspaces and their destination directories.' }],
+        returns: 'the relocated Workspaces in input order.',
       },
       {
         signature: 'insertBefore(id: WorkspaceId, beforeId?: WorkspaceId): Promise<readonly WorkspaceId[]>',
@@ -7439,6 +7475,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Coordinate directory validation and publication with a resource operation on the directory, such as a checkout being removed, and let a listener refuse the execution host an access would select.',
     description: 'Coordinate directory validation and publication with a resource operation on the directory, such as a checkout being removed, and let a listener refuse the execution host an access would select. A listener that must wait awaits that operation, then calls `next()`; every other listener calls `next()` at once. A rejection fails this access and leaves the recorded directory and the selected execution host unchanged; it is not a fallback.',
     parameters: [{ name: 'request', description: 'owner, requested path (null validates the current directory), the access\'s cancellation, and the execution host the access would select.' }, { name: 'next', description: 'perform validation and commit.' }],
+  },
+  {
+    name: 'working-directory/recover',
+    mode: 'waterfall',
+    signature: '\'working-directory/recover\'( request: { sessionId: SessionId; header: SessionHeader; current: string; signal: AbortSignal }, next: () => Promise<readonly string[]>, ): Promise<readonly string[]>',
+    summary: 'Supply fallback directories when neither the recorded directory nor the project root is usable.',
+    description: 'Supply fallback directories when neither the recorded directory nor the project root is usable. A listener prepends absolute paths to the result of `next()`, which defaults to the owning Workspace\'s path or an empty list. The first existing candidate wins, excluding former roots of that Workspace. A rejection fails recovery without changing the Session.',
+    parameters: [{ name: 'request', description: 'Session identity, immutable header, unavailable current directory, and cancellation.' }, { name: 'next', description: 'delegate to the remaining recovery providers.' }],
+  },
+  {
+    name: 'workspace/relocated',
+    mode: 'parallel',
+    signature: '\'workspace/relocated\'(changes: readonly WorkspaceRelocatedEvent[]): Promise<void> | void',
+    summary: 'Announce durable Workspace path relocations after record writes commit.',
+    description: 'Announce durable Workspace path relocations after record writes commit. Listener failures are logged without undoing relocation.',
+    parameters: [{ name: 'changes', description: 'Relocated Workspaces with prior and current canonical paths.' }],
   },
   {
     name: 'workspace/session-activity',
@@ -10807,6 +10859,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'MessageSourceMap',
     declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
+  },
+  {
+    name: 'MissingOriginalFallback',
+    declaration: 'export type MissingOriginalFallback = \'error\' | \'ancestor\';',
   },
   {
     name: 'ModDefinition',
@@ -14218,7 +14274,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Workspace',
-    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
+    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly previousPaths: readonly string[];\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
   },
   {
     name: 'WorkspaceArchiveAllSessionsRequest',
@@ -14355,6 +14411,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspacePinValue',
     declaration: 'export interface WorkspacePinValue {\n    readonly pinnedSessionIds: readonly SessionId[];\n}',
+  },
+  {
+    name: 'WorkspaceRelocateBatchRequest',
+    declaration: 'export interface WorkspaceRelocateBatchRequest {\n    readonly entries: readonly WorkspaceRelocateRequest[];\n}',
+  },
+  {
+    name: 'WorkspaceRelocateBatchValue',
+    declaration: 'export interface WorkspaceRelocateBatchValue {\n    readonly workspaces: readonly WorkspaceView[];\n}',
+  },
+  {
+    name: 'WorkspaceRelocatedEvent',
+    declaration: 'export interface WorkspaceRelocatedEvent {\n    readonly workspaceId: WorkspaceId;\n    readonly previousPath: string;\n    readonly path: string;\n}',
+  },
+  {
+    name: 'WorkspaceRelocateEntry',
+    declaration: 'export interface WorkspaceRelocateEntry {\n    readonly id: WorkspaceId;\n    readonly path: string;\n}',
+  },
+  {
+    name: 'WorkspaceRelocateRequest',
+    declaration: 'export interface WorkspaceRelocateRequest {\n    readonly workspaceId: WorkspaceId;\n    readonly path: string;\n}',
   },
   {
     name: 'WorkspaceRenameRequest',

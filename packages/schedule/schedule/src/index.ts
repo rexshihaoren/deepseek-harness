@@ -14,7 +14,7 @@ import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SessionActivity } from '@deepseek-ai/dsh-workspace'
+import type { SessionActivity, WorkspaceRelocatedEvent } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { ScheduleRuntime, type ScheduleRuntimeLimits } from './runtime.ts'
 import { scheduleDomain, scheduleTaskSchema, type ScheduleTask } from './storage.ts'
@@ -359,7 +359,11 @@ export class ScheduleService extends TypertRemoteService {
       const stop = ctx.on('workspace/session-stop', async ({ sessionId }) => {
         await this.stopSessionTasks(sessionId)
       })
+      const relocated = ctx.on('workspace/relocated', async (changes) => {
+        await this.relocateTaskPaths(changes)
+      })
       return () => {
+        relocated()
         stop()
         activity()
       }
@@ -836,6 +840,34 @@ export class ScheduleService extends TypertRemoteService {
     this.emitChanged()
     if (rearm) this.runtime?.requestDrive()
     return removed
+  }
+
+  /** Rewrite stored task creation paths that matched a relocated Workspace's former path. */
+  private async relocateTaskPaths(changes: readonly WorkspaceRelocatedEvent[]): Promise<void> {
+    const moved = new Map<string, string>()
+    for (const change of changes) moved.set(change.previousPath, change.path)
+    if (moved.size === 0) return
+    await this.serialize(async () => {
+      const domain = await this.getDomain()
+      const tasks = domain.table('tasks')
+      let updated = false
+      for (const [, task] of tasks.entries()) {
+        if (task.target.kind === 'session') continue
+        const cwd = task.target.create.cwd
+        if (cwd === undefined) continue
+        const nextCwd = moved.get(cwd)
+        if (nextCwd === undefined || nextCwd === cwd) continue
+        await tasks.put(task.record.id, scheduleTaskSchema.parse({
+          ...task,
+          target: {
+            ...task.target,
+            create: { ...task.target.create, cwd: nextCwd },
+          },
+        }))
+        updated = true
+      }
+      if (updated) this.emitChanged()
+    })
   }
 
   /** Join current dependency lifecycle before borrowing; retain that provider through the operation's persistence. */

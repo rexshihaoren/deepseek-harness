@@ -116,7 +116,11 @@ async function harness(options: HarnessOptions = {}) {
   }
   for (const record of options.stored?.values() ?? []) await storeSession(ctx, record.header, record.events)
   const { members, archived } = options.workspace ?? { members: [], archived: [] }
-  const workspace = { id: WORKSPACE, path: cwd, sessionIds: members, attachSession: () => Promise.resolve() }
+  const workspace = {
+    id: WORKSPACE, path: cwd, sessionIds: members,
+    status: () => Promise.resolve('ok' as const),
+    attachSession: () => Promise.resolve(),
+  }
   ctx.provide('workspaceRegistry', {
     get: (id: WorkspaceId) => id === WORKSPACE ? workspace : undefined,
     list: () => [workspace],

@@ -132,4 +132,37 @@ describe('Workspace Files Session scope lookup', () => {
       await typert.dispose()
     }
   })
+
+  it('resolves live and cold roots through workingDirectory.resolveDirectory when mounted', async () => {
+    const liveId = brandString<SessionId>('live-wd-reloc')
+    const coldId = brandString<SessionId>('cold-wd-reloc')
+    const oldRoot = resolve('old-wd-root')
+    const newRoot = resolve('new-wd-root')
+    const stat = vi.fn(async (id: SessionId) =>
+      id === coldId ? { header: header(coldId, oldRoot) } : undefined)
+    const resolveDirectory = vi.fn(async () => newRoot)
+
+    const ctx = new Context()
+    ctx.provide('fs', {} as never)
+    ctx.provide('sandboxPolicy', {
+      workspaceRoot: resolve('fallback'),
+      resolve: () => ({ mode: 'workspace-write', workspaceRoot: oldRoot }),
+    } as never)
+    ctx.provide('sessionPersistence', { stat } as never)
+    ctx.provide('workingDirectory', { resolveDirectory } as never)
+    const sessions = await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    const typert = await ctx.plugin(TypertRegistry)
+    const workspaceFiles = await ctx.plugin(WorkspaceFiles, CAPS)
+    try {
+      const live = await createLiveSession(ctx, { id: liveId, meta: { cwd: oldRoot, origin: 'subagent' } })
+      await expect(ctx.workspaceFiles.scopeOf(liveId)).resolves.toEqual({ sessionId: liveId, workspaceRoot: newRoot })
+      expect(resolveDirectory).toHaveBeenCalledWith(live.header, oldRoot, undefined)
+      await expect(ctx.workspaceFiles.scopeOf(coldId)).resolves.toEqual({ sessionId: coldId, workspaceRoot: newRoot })
+    } finally {
+      await workspaceFiles.dispose()
+      await sessions.dispose()
+      await typert.dispose()
+    }
+  })
 })

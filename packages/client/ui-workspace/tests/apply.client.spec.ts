@@ -83,6 +83,8 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     title: 'new', sessionIds: [], createdAt: '0', updatedAt: '0',
   }))
   const rename = vi.fn(async () => ({}))
+  const relocate = vi.fn(async () => ({}))
+  const relocateBatch = vi.fn(async () => ([]))
   const selectPanel = vi.fn()
   ctx.provide('layout', { selectPanel, beginNavigation: () => new AbortController().signal })
   const search = vi.fn(async () => ({
@@ -136,6 +138,8 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     create,
     initializeDefault,
     rename,
+    relocate,
+    relocateBatch,
     delete: vi.fn(async () => undefined),
     insertBefore: vi.fn(async () => undefined),
     archiveSession: vi.fn(async () => undefined),
@@ -170,7 +174,7 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   locale.setLocale('zh')
   ctx.provide('locale', locale)
   return {
-    ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, rename, commands, accessSource,
+    ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, rename, relocate, relocateBatch, commands, accessSource,
     whenResourceAccess, stopGuard, status,
     retain, using, selectPanel, search, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
     workspacesSubscribe, initializeDefault, history, scope, sessionOf,
@@ -895,6 +899,10 @@ describe('ui-workspace apply', () => {
     expect(browser.searchResultLimit).toBe(20)
     await browser.renameWorkspace('ws' as never, 'renamed')
     expect(b.rename).toHaveBeenCalledWith('ws', 'renamed')
+    await browser.relocateWorkspace('ws' as never, '/moved/ws')
+    expect(b.relocate).toHaveBeenCalledWith('ws', '/moved/ws')
+    await browser.relocateWorkspaces([{ workspaceId: 'ws' as never, path: '/moved/ws' }])
+    expect(b.relocateBatch).toHaveBeenCalledWith([{ workspaceId: 'ws', path: '/moved/ws' }])
     await browser.createWorkspace({ path: '/tmp/browser-project' })
     expect(b.create).toHaveBeenCalledWith({ path: '/tmp/browser-project' })
 
@@ -1097,9 +1105,18 @@ it('captures Workspace menu requests, rechecks mutable access, and withdraws reg
   const menu = b.ctx.contextMenus.resolve(target)
   await menu.ready
   expect(menu.source.getSnapshot().map(item => item.id))
-    .toEqual(['workspace.rename/rename', 'workspace.archiveAllSessions/archiveAllSessions', 'workspace.delete/delete'])
+    .toEqual(['workspace.rename/rename', 'workspace.relocate/relocate', 'workspace.archiveAllSessions/archiveAllSessions', 'workspace.delete/delete'])
   menu.select('workspace.rename/rename')
-  expect(browser.hooks.workspaceActionRequest.getSnapshot()).toEqual({ action: 'rename', workspaceId: 'alpha', displayTitle: 'Alpha', storedTitle: 'alpha' })
+  expect(browser.hooks.workspaceActionRequest.getSnapshot()).toEqual({
+    action: 'rename', workspaceId: 'alpha', displayTitle: 'Alpha', storedTitle: 'alpha', currentPath: '/projects/alpha',
+  })
+  browser.settleWorkspaceAction()
+  const relocated = b.ctx.contextMenus.resolve(target)
+  await relocated.ready
+  relocated.select('workspace.relocate/relocate')
+  expect(browser.hooks.workspaceActionRequest.getSnapshot()).toEqual({
+    action: 'relocate', workspaceId: 'alpha', displayTitle: 'Alpha', storedTitle: 'alpha', currentPath: '/projects/alpha',
+  })
   browser.settleWorkspaceAction()
   const removed = b.ctx.contextMenus.resolve(target)
   await removed.ready

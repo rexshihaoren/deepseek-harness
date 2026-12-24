@@ -6513,7 +6513,17 @@ export interface Config {
 export interface Config {
   /** Absolute execution-world fallback directory; omitted values use the launch directory. */
   defaultDirectory?: string
+  /**
+   * Recovery policy when neither the current directory, the original project directory, nor any
+   * `working-directory/recover` candidate exists. `'error'` (default) rejects with
+   * `WORKING_DIRECTORY_UNAVAILABLE` to preserve `workspace-write` confinement; `'ancestor'` walks
+   * `dirname()` ancestors of the missing project root and then tries `defaultDirectory`.
+   */
+  missingOriginalFallback?: MissingOriginalFallback
 }
+
+/** Recovery policy when neither the current directory, the project root, nor any recovery candidate exists. */
+export type MissingOriginalFallback = 'error' | 'ancestor'
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-working-directory -->
 

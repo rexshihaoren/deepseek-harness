@@ -135,6 +135,13 @@ export class SessionCommandController {
           workspaceId: request.workspaceId,
         })
       }
+      if (await workspace.status() === 'missing-dir') {
+        throw new RemoteError(
+          'workspace/directory-missing',
+          `workspace "${workspace.id}" directory "${workspace.path}" does not exist; relocate the workspace before creating a session`,
+          { workspaceId: workspace.id, path: workspace.path },
+        )
+      }
     }
     const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
     let created: ApiSessionCreated
@@ -300,11 +307,13 @@ export class SessionCommandController {
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    const forkCwd = workspace?.path ?? source.header.cwd
     try {
       const child = await source.data.fork(childId, {
         at: boundary,
         meta: {
           ...chosen.meta,
+          ...(forkCwd === undefined ? {} : { cwd: forkCwd }),
           ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
         },
       })

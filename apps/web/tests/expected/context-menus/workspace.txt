@@ -1,4 +1,5 @@
 Rename
+Relocate folder
 Show in folder
 Archive all sessions
 Delete workspace

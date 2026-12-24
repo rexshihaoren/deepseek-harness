@@ -1,7 +1,7 @@
 /** Test-owned workspaces face: the renderer standard-kit observable plus recorded actions. */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {
-  IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  IWorkspaces, WorkspaceId, WorkspaceRelocateRequest, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -102,6 +102,50 @@ export class TestWorkspaces implements IWorkspaces {
     const stub = this.stubs.get('rename')
     if (stub !== undefined) return await (stub(workspaceId, title) as Promise<WorkspaceView>)
     return { workspaceId, title, path: `/${title}`, sessionIds: [] } as unknown as WorkspaceView
+  }
+
+  /**
+   * Relocate a Workspace (recorded). The default echoes a view with the new path.
+   * @param workspaceId - target workspace.
+   * @param path - new canonical directory path.
+   * @returns the updated view.
+   */
+  async relocate(workspaceId: WorkspaceId, path: string): Promise<WorkspaceView> {
+    this.calls.push({ method: 'relocate', args: [workspaceId, path] })
+    const stub = this.stubs.get('relocate')
+    if (stub !== undefined) return await (stub(workspaceId, path) as Promise<WorkspaceView>)
+    const current = this.list.getSnapshot().items.find(item => item.workspaceId === workspaceId)
+    return {
+      workspaceId,
+      title: current?.title ?? path,
+      path,
+      sessionIds: current?.sessionIds ?? [],
+      createdAt: current?.createdAt ?? '',
+      updatedAt: current?.updatedAt ?? '',
+    }
+  }
+
+  /**
+   * Relocate multiple Workspaces together (recorded). The default echoes views with the new paths.
+   * @param entries - target workspaces and destination paths.
+   * @returns the updated views in request order.
+   */
+  async relocateBatch(entries: readonly WorkspaceRelocateRequest[]): Promise<readonly WorkspaceView[]> {
+    this.calls.push({ method: 'relocateBatch', args: [entries] })
+    const stub = this.stubs.get('relocateBatch')
+    if (stub !== undefined) return await (stub(entries) as Promise<readonly WorkspaceView[]>)
+    const items = this.list.getSnapshot().items
+    return entries.map(({ workspaceId, path }) => {
+      const current = items.find(item => item.workspaceId === workspaceId)
+      return {
+        workspaceId,
+        title: current?.title ?? path,
+        path,
+        sessionIds: current?.sessionIds ?? [],
+        createdAt: current?.createdAt ?? '',
+        updatedAt: current?.updatedAt ?? '',
+      }
+    })
   }
 
   /**

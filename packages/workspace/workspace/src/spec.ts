@@ -18,11 +18,15 @@ const sessionId = z.string().transform(value => brandString<SessionId>(value))
 
 /**
  * Durable shape of one workspace record. `path` is the `fs.realpath` canon
- * stamped at create; `sessionIds` is the ordered ownership account (array
- * order is display order); timestamps are ISO-8601 strings.
+ * stamped at create or the latest relocation; `previousPaths` retains prior
+ * canonical roots displaced by relocations so already-accounted Sessions stay
+ * owned even when the old directory still exists or reappears; `sessionIds` is
+ * the ordered ownership account (array order is display order); timestamps are
+ * ISO-8601 strings.
  */
 export const workspaceRecord = z.object({
   path: z.string(),
+  previousPaths: z.array(z.string()).optional(),
   title: z.string(),
   sessionIds: z.array(sessionId),
   createdAt: z.string(),
@@ -72,10 +76,16 @@ export type WorkspaceDomainState = z.infer<typeof workspaceDomainState>
  * {@link WorkspaceId} plus the bootstrap/order singleton. The registry opens
  * this through `ctx.storage.domain`; the spec object is the single source of
  * the domain's identity, version, and schemas.
+ *
+ * Version 3 adds optional `previousPaths` on workspace records and admits
+ * version 2 units through `compatibleVersions` so upgrades read without
+ * rewriting while older version-2 readers refuse version-3 units rather than
+ * stripping `previousPaths` on their next write.
  */
 export const workspaceDomainSpec = defineDomain({
   name: 'workspace',
-  version: 2,
+  version: 3,
+  compatibleVersions: [2],
   global: {
     schema: workspaceDomainState,
     initial: { initialized: false, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] },
