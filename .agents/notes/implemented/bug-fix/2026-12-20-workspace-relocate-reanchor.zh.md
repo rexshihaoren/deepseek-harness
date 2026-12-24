@@ -14,7 +14,7 @@
 
 - `WorkspaceRegistry.relocate` 与 `WorkspaceRegistry.relocateBatch` 在注册表与成员队列上串行执行，使用 `relocationDirectory` 校验目标目录，以 `WorkspacePathConflictError` 拒绝路径冲突，在写入前暂存已记账会话的头部观测，批量写入中途失败时按逆序回滚已写记录，提交后派发 `workspace/relocated`。`WorkspaceRecord.previousPaths` 位于 `workspaceDomainSpec` 版本 `3`（`compatibleVersions: [2]`）下，使版本 2 存储能在写入时平滑升级，同时旧版版本 2 读取方拒绝版本 3 而不剥离 `previousPaths`。
 - `WorkspaceEntity.attachSession` 在全部持久账本上强制单一归属；当工作区目录被替换为指向未占领规范目录的符号链接或目录联接时，自动采纳规范路径。`defaultWorkspaceId` 在迁移后继续绑定原工作区 id。
-- `WorkingDirectoryService.ensure` 与只读 `resolveDirectory` 即使旧目录仍在磁盘或被重建，也视被替代根路径为不合格；保留独立工作树，提交时保持已选执行主机，查询 `working-directory/recover` 瀑布事件，并提供显式配置的 `missingOriginalFallback: 'ancestor'` 以支持无头场景下删除工作树后的祖先目录恢复，同时不削弱默认的 `workspace-write` 边界约束。
+- `WorkingDirectoryService.ensure` 与只读 `resolveDirectory` 即使旧目录仍在磁盘或被重建，也视被替代根路径及其子目录为不合格；保留独立工作树，提交时保持已选执行主机，查询 `working-directory/recover` 瀑布事件，并提供显式配置的 `missingOriginalFallback: 'ancestor'` 以支持无头场景下删除工作树后的祖先目录恢复，同时不削弱默认的 `workspace-write` 边界约束。未挂接的后代 Session（例如子代理）通过父会话谱系继承该旧根归属，若仍使用独立检出目录则保持该目录，否则以 `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，而不会在被复用的旧根中恢复。
 - `SessionCommandController.create` 在工作区目录缺失时以 `workspace/directory-missing` 拒绝，不再静默创建空目录。`forkSession` 以所属工作区当前路径初始化子会话 `header.cwd`。冷态 `SessionSkillCatalog.list` 与 `workspaceFiles.scopeOf` 通过 `workingDirectory.resolveDirectory` 解析目录。
 - `ScheduleService` 监听 `workspace/relocated` 改写已存 `new` / `new_once` 任务的创建路径，并在投递时跟随唯一被替代的工作区。`WorktreeService` 在 `exit`、`restore` 与归档清理中重定被替代的 `repositoryRoot` 及仓内检出路径，并清理迁移前残留的 Git 工作树登记。
 - `WorkspaceController` 暴露 `workspace/relocate` 与 `workspace/relocateBatch`（liveshare 中标记为 `owner-only`），`ui-workspace` 提供**更改文件夹**菜单项与对话框，并在父目录重命名时自动提供同级工作区批量迁移选项。

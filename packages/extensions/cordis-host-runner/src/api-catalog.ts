@@ -6319,17 +6319,17 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'ensure(agent: Agent, signal?: AbortSignal): Promise<string>',
-        description: 'Keep the recorded directory if usable. A relocated Workspace replaces its former roots, not an independent Session directory such as a worktree. If the directory is missing, try the project root (relocated when applicable), then `working-directory/recover` candidates, and when configured with `missingOriginalFallback: \'ancestor\'`, walk up to the nearest existing ancestor and `defaultDirectory`.',
+        description: 'Keep the recorded directory if usable. A relocated Workspace replaces its former roots and the directories under those roots, not an independent Session directory such as a worktree. An unattached descendant, such as a subagent child, keeps an independent directory and otherwise rejects instead of resuming in a former root. If the directory is missing, try the project root (relocated when applicable), then `working-directory/recover` candidates, and when configured with `missingOriginalFallback: \'ancestor\'`, walk up to the nearest existing ancestor and `defaultDirectory`.',
         parameters: [{ name: 'agent', description: 'live or unpublished Agent owning the Session.' }, { name: 'signal', description: 'cancellation for filesystem inspection.' }],
         returns: 'the existing directory; a recovery or relocation is committed before fulfillment in one event, which keeps the execution host the Session selected. A commit on an execution host queues no notice, because the notice would report local directories the Session\'s tool calls do not use. A notice failure is warned without reverting the committed state.',
-        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when no eligible directory exists or the service is disposed, or the rejection of a `working-directory/access` or `working-directory/recover` listener. Filesystem faults and cancellation propagate.'],
+        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when no eligible directory exists, an unattached descendant would resume in a former Workspace root, or the service is disposed, or the rejection of a `working-directory/access` or `working-directory/recover` listener. Filesystem faults and cancellation propagate.'],
       },
       {
         signature: 'async resolveDirectory( header: SessionHeader, recorded?: string | null, signal?: AbortSignal, ): Promise<string>',
         description: 'Select the same directory as ensure for read-only inspection without committing a change or queuing a notice.',
         parameters: [{ name: 'header', description: 'immutable Session header.' }, { name: 'recorded', description: 'last projected working directory, when known.' }, { name: 'signal', description: 'cancellation for filesystem inspection.' }],
         returns: 'the selected directory. If none exists, returns the relocated Workspace\'s current path, or `recorded ?? header.cwd ?? this.defaultDirectory` without relocation.',
-        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` instead of returning a relocated path that now points back to a former root.'],
+        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` instead of returning a relocated path that now points back to a former root, or a former root that an unattached descendant would otherwise reuse.'],
       },
       {
         signature: 'set(agent: Agent, path: string, signal?: AbortSignal, host?: WorkingDirectoryHost | null): Promise<string>',

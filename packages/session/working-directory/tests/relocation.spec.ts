@@ -268,6 +268,75 @@ describe('working-directory relocation and recovery', () => {
     statSpy.mockRestore()
   })
 
+  it('reanchors an accounted Session whose recorded directory is a recreated subdirectory of a former root', async () => {
+    await using f = await fixture()
+    const oldDir = join(f.root, 'vault-old')
+    const nested = join(oldDir, 'src')
+    const newDir = join(f.root, 'vault-new')
+    await mkdir(nested, { recursive: true })
+    await mkdir(newDir)
+
+    const ws = await f.ctx.workspaceRegistry.create(oldDir)
+    const agent = await f.harness.create(brandString<SessionId>('s-nested'), {}, { cwd: oldDir })
+    f.stored.push(agent.session.header)
+    await ws.attachSession(agent.session.id)
+    await f.ctx.workingDirectory.set(agent, nested)
+
+    await f.ctx.workspaceRegistry.relocate(ws.id, newDir)
+    await mkdir(nested, { recursive: true })
+
+    await expect(f.ctx.workingDirectory.resolveDirectory(agent.session.header, nested)).resolves.toBe(newDir)
+    await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(newDir)
+  })
+
+  it('refuses an unattached descendant whose directory is a reused former root or subdirectory, and keeps an independent checkout', async () => {
+    await using f = await fixture()
+    const oldDir = join(f.root, 'vault-old')
+    const nested = join(oldDir, 'src')
+    const newDir = join(f.root, 'vault-new')
+    const independent = join(f.root, 'independent-checkout')
+    await mkdir(nested, { recursive: true })
+    await mkdir(newDir)
+    await mkdir(independent)
+
+    const ws = await f.ctx.workspaceRegistry.create(oldDir)
+    const parent = await f.harness.create(brandString<SessionId>('s-parent'), {}, { cwd: oldDir })
+    f.stored.push(parent.session.header)
+    await ws.attachSession(parent.session.id)
+
+    const { agent: child } = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('s-child'),
+      meta: { cwd: oldDir, parentSession: parent.session.id, origin: 'subagent' },
+    })
+    await f.ctx.workingDirectory.set(child, nested)
+
+    const { agent: outsider } = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('s-outsider'),
+      meta: { cwd: oldDir, parentSession: parent.session.id, origin: 'subagent' },
+    })
+    await f.ctx.workingDirectory.set(outsider, independent)
+
+    await f.ctx.workspaceRegistry.relocate(ws.id, newDir)
+    await mkdir(nested, { recursive: true })
+
+    await expect(f.ctx.workingDirectory.resolveDirectory(child.session.header, nested))
+      .rejects.toMatchObject({ name: 'WorkingDirectoryError', code: 'WORKING_DIRECTORY_UNAVAILABLE' })
+    await expect(f.ctx.workingDirectory.ensure(child))
+      .rejects.toMatchObject({ name: 'WorkingDirectoryError', code: 'WORKING_DIRECTORY_UNAVAILABLE' })
+    await expect(f.ctx.workingDirectory.resolveDirectory(outsider.session.header, independent)).resolves.toBe(independent)
+    await expect(f.ctx.workingDirectory.ensure(outsider)).resolves.toBe(independent)
+
+    await rm(independent, { recursive: true })
+    await expect(f.ctx.workingDirectory.ensure(outsider))
+      .rejects.toMatchObject({ name: 'WorkingDirectoryError', code: 'WORKING_DIRECTORY_UNAVAILABLE' })
+
+    const { agent: orphan } = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('s-orphan-child'),
+      meta: { cwd: nested, parentSession: brandString<SessionId>('s-missing-parent'), origin: 'subagent' },
+    })
+    await expect(f.ctx.workingDirectory.resolveDirectory(orphan.session.header, nested)).resolves.toBe(nested)
+  })
+
   it('uses un-relocated owning workspace from recover default when current and header cwd differ', async () => {
     await using f = await fixture()
     const wsDir = join(f.root, 'ws-owned')

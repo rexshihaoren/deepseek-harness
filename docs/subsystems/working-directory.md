@@ -6,7 +6,7 @@ A Session's active directory is owned by [`dsh-working-directory`](../../package
 
 ## Directory selection
 
-`ctx.workingDirectory.get(session)` reads the logged value. `ensure(agent)` validates it and restores the original project when the directory disappeared; the restore keeps the execution host the Session selected. `set(agent, path, signal?, host?)` validates and records a move that a Host operation chose, such as worktree creation, the forge panel, or an SDK request, and the execution host selection that operation made. `setHost(agent, host, signal?)` records a selection alone and keeps the directory. Both record the host as given, without checking that it is registered or that the Session may use it; the model has no tool that moves the directory. `ensure`, `set`, and `setHost` of one Session run one at a time in call order, and each passes through `working-directory/access`, whose request names the execution host the access would select, so a listener can refuse the access. Sessions without a header directory use the configured runtime fallback; an unavailable fallback produces an error.
+`ctx.workingDirectory.get(session)` reads the logged value. `ensure(agent)` validates it and restores the original project when the directory disappeared; the restore keeps the execution host the Session selected. After a Workspace relocation, an accounted Session re-anchors away from a former root or a directory under that root, while an unattached descendant such as a subagent child keeps an independent checkout and otherwise fails with `WORKING_DIRECTORY_UNAVAILABLE` instead of resuming in the former root. `set(agent, path, signal?, host?)` validates and records a move that a Host operation chose, such as worktree creation, the forge panel, or an SDK request, and the execution host selection that operation made. `setHost(agent, host, signal?)` records a selection alone and keeps the directory. Both record the host as given, without checking that it is registered or that the Session may use it; the model has no tool that moves the directory. `ensure`, `set`, and `setHost` of one Session run one at a time in call order, and each passes through `working-directory/access`, whose request names the execution host the access would select, so a listener can refuse the access. Sessions without a header directory use the configured runtime fallback; an unavailable fallback produces an error.
 
 `get` is the one read of a Session's directory: relative paths resolve from it, and it is the workspace root for everything that follows the Session's checkout. Every change the service records is a `workspace-root/change`, and the service is that event's only writer. A log written while the model could move the directory holds `working-directory/change` events, which have no writer now. The service ignores them: such a Session resumes in its original project, or in the directory of its last `workspace-root/change`.
 
@@ -55,11 +55,13 @@ host(session: Session): { readonly id: string; readonly cwd: string } | undefine
 
 /**
  * Keep the recorded directory if usable. A relocated Workspace replaces its
- * former roots, not an independent Session directory such as a worktree.
- * If the directory is missing, try the project root (relocated when applicable),
- * then `working-directory/recover` candidates, and when configured with
- * `missingOriginalFallback: 'ancestor'`, walk up to the nearest existing ancestor
- * and `defaultDirectory`.
+ * former roots and the directories under those roots, not an independent
+ * Session directory such as a worktree. An unattached descendant, such as a
+ * subagent child, keeps an independent directory and otherwise rejects
+ * instead of resuming in a former root. If the directory is missing, try the
+ * project root (relocated when applicable), then `working-directory/recover`
+ * candidates, and when configured with `missingOriginalFallback: 'ancestor'`,
+ * walk up to the nearest existing ancestor and `defaultDirectory`.
  * @param agent - live or unpublished Agent owning the Session.
  * @param signal - cancellation for filesystem inspection.
  * @returns the existing directory; a recovery or relocation is committed before fulfillment in one event,
@@ -67,8 +69,9 @@ host(session: Session): { readonly id: string; readonly cwd: string } | undefine
  *   because the notice would report local directories the Session's tool calls do not use. A notice failure
  *   is warned without reverting the committed state.
  * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when no eligible directory
- *   exists or the service is disposed, or the rejection of a `working-directory/access` or
- *   `working-directory/recover` listener. Filesystem faults and cancellation propagate.
+ *   exists, an unattached descendant would resume in a former Workspace root, or the service is
+ *   disposed, or the rejection of a `working-directory/access` or `working-directory/recover`
+ *   listener. Filesystem faults and cancellation propagate.
  */
 ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 
@@ -81,7 +84,8 @@ ensure(agent: Agent, signal?: AbortSignal): Promise<string>
  * @returns the selected directory. If none exists, returns the relocated Workspace's
  *   current path, or `recorded ?? header.cwd ?? this.defaultDirectory` without relocation.
  * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` instead of returning
- *   a relocated path that now points back to a former root.
+ *   a relocated path that now points back to a former root, or a former root that an unattached
+ *   descendant would otherwise reuse.
  */
 async resolveDirectory( header: SessionHeader, recorded?: string | null, signal?: AbortSignal, ): Promise<string>
 
