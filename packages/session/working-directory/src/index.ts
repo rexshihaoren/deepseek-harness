@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-working-directory
  */
 
-import { dirname, isAbsolute, relative } from 'node:path'
+import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
@@ -134,6 +134,14 @@ type DirectorySelection =
   | { kind: 'current' | 'relocated' | 'recovered'; path: string }
   | { kind: 'unavailable'; path: string; project: string }
 
+/** Failure used when neither the current directory nor the project root can be selected. */
+function unavailableDirectory(project: string, current: string): WorkingDirectoryError {
+  return new WorkingDirectoryError(
+    `working-directory: directory does not exist: ${JSON.stringify(project)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
+    'WORKING_DIRECTORY_UNAVAILABLE',
+  )
+}
+
 /** Walk `dirname()` ancestors of `path` up to the filesystem root without repeating `path` itself. */
 function ancestorDirectories(path: string): string[] {
   const ancestors: string[] = []
@@ -156,7 +164,7 @@ function ancestorDirectories(path: string): string[] {
 function isSameOrWithin(path: string, root: string): boolean {
   if (path === root) return true
   const nested = relative(root, path)
-  return nested !== '' && !nested.startsWith('..') && !isAbsolute(nested)
+  return nested !== '' && nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested)
 }
 
 /**
@@ -288,10 +296,7 @@ export class WorkingDirectoryService extends Service {
       control.throwIfAborted()
       agent.ctx.fiber.assertActive()
       if (selected.kind === 'unavailable') {
-        throw new WorkingDirectoryError(
-          `working-directory: directory does not exist: ${JSON.stringify(selected.project)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
-          'WORKING_DIRECTORY_UNAVAILABLE',
-        )
+        throw unavailableDirectory(selected.project, current)
       }
       if (selected.kind === 'current') {
         if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
@@ -423,7 +428,7 @@ export class WorkingDirectoryService extends Service {
     const workspaces = this.ctx.get('workspaceRegistry')?.list()
     const owner = await this.relocationOwner(header, workspaces, signal)
     const relocated = owner !== undefined && owner.workspace.previousPaths.length > 0 ? owner.workspace : undefined
-    const descendant = relocated !== undefined && owner?.descendant === true
+    const descendant = relocated !== undefined && owner !== undefined && owner.descendant
     const project = relocated?.path ?? header.cwd ?? this.defaultDirectory
     const seen = new Set<string>()
     const probe = async (path: string) => {
@@ -446,10 +451,13 @@ export class WorkingDirectoryService extends Service {
     const recorded = await probe(current)
     if (recorded !== undefined && !recorded.displaced) return { kind: 'current', path: current }
     if (descendant) {
-      throw new WorkingDirectoryError(
-        `working-directory: directory ${JSON.stringify(current)} belongs to a former Workspace root and cannot be reused by this Session`,
-        'WORKING_DIRECTORY_UNAVAILABLE',
-      )
+      if (recorded?.displaced === true) {
+        throw new WorkingDirectoryError(
+          `working-directory: directory ${JSON.stringify(current)} belongs to a former Workspace root and cannot be reused by this Session`,
+          'WORKING_DIRECTORY_UNAVAILABLE',
+        )
+      }
+      throw unavailableDirectory(project, current)
     }
     const kind = recorded === undefined ? 'recovered' : 'relocated'
     const restored = current === project ? recorded : await probe(project)
