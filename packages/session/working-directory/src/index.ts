@@ -12,6 +12,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type { Workspace, WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 import { WorkingDirectoryError } from './error.ts'
@@ -327,7 +328,7 @@ export class WorkingDirectoryService extends Service {
   private async displacedProjectRecovery(session: Session, current: string, signal: AbortSignal): Promise<string | undefined> {
     const original = session.header.cwd
     if (original === undefined || !isSameOrWithin(current, original)) return undefined
-    const environment = this.followedEnvironment(session)
+    const environment = await this.followedEnvironment(session, signal)
     if (environment === undefined) return undefined
     if (environment.resources.some(resource => isSameOrWithin(original, resource.path) || isSameOrWithin(current, resource.path))) {
       return undefined
@@ -344,36 +345,42 @@ export class WorkingDirectoryService extends Service {
    * @returns the existing main directory, or undefined when the Session follows none or the directory is missing.
    */
   private async existingEnvironmentMain(session: Session, signal: AbortSignal): Promise<string | undefined> {
-    const environment = this.followedEnvironment(session)
+    const environment = await this.followedEnvironment(session, signal)
     if (environment === undefined) return undefined
     return this.existingDirectory(environment.main, signal)
   }
 
   /**
    * Resolve the environment a Session follows from workspace membership, including an unattached descendant
-   * whose accounted ancestor is live or stored in the registry.
+   * whose accounted ancestor is live or stored.
    * @param session - Session whose environment is requested.
+   * @param signal - cancellation for stored ancestor lookup.
    * @returns the environment id, main directory, and resource paths, or undefined.
    */
-  private followedEnvironment(session: Session): { main: string; resources: readonly { path: string }[] } | undefined {
+  private async followedEnvironment(
+    session: Session,
+    signal: AbortSignal,
+  ): Promise<{ main: string; resources: readonly { path: string }[] } | undefined> {
     const registry = this.ctx.get('workspaceRegistry')
     if (registry === undefined) return undefined
-    const workspace = this.owningWorkspace(session.header, registry)
+    const workspace = await this.owningWorkspace(session.header, registry, signal)
     if (workspace === undefined) return undefined
     const environment = registry.environments.require(workspace.defaultEnvironmentId)
     return { main: environment.resources[0].path, resources: environment.resources }
   }
 
   /**
-   * Find the workspace that accounts a Session or one of its live ancestors.
+   * Find the workspace that accounts a Session or one of its live or stored ancestors.
    * @param header - Session header under inspection.
    * @param registry - mounted workspace registry.
+   * @param signal - cancellation for stored ancestor lookup.
    * @returns the owning workspace, or undefined.
    */
-  private owningWorkspace(
+  private async owningWorkspace(
     header: SessionHeader,
     registry: WorkspaceRegistry,
-  ): Workspace | undefined {
+    signal: AbortSignal,
+  ): Promise<Workspace | undefined> {
     const direct = registry.resolveBySession(header.id)
     if (direct !== undefined) return direct
     let parentSession = header.parentSession
@@ -382,10 +389,23 @@ export class WorkingDirectoryService extends Service {
       seen.add(parentSession)
       const workspace = registry.resolveBySession(parentSession)
       if (workspace !== undefined) return workspace
-      const parent = this.ctx.get('agents')?.get(parentSession)
-      parentSession = parent?.session.header.parentSession
+      parentSession = await this.parentSessionOf(parentSession, signal)
     }
     return undefined
+  }
+
+  /**
+   * Read the parent Session id of a live or stored ancestor.
+   * @param sessionId - ancestor Session identity.
+   * @param signal - cancellation for the stored header read.
+   * @returns the ancestor's parent Session id, or undefined when the ancestor is unavailable.
+   */
+  private async parentSessionOf(sessionId: SessionId, signal: AbortSignal): Promise<SessionId | undefined> {
+    const live = this.ctx.get('agents')?.get(sessionId)
+    if (live !== undefined) return live.session.header.parentSession
+    const stored = await this.ctx.get('sessionPersistence')?.stat(sessionId, { signal })
+    signal.throwIfAborted()
+    return stored?.header.parentSession
   }
 
   /** Resolve `path` to an existing directory, or undefined when it is missing. */

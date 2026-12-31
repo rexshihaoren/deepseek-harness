@@ -152,4 +152,73 @@ describe('working-directory recovery onto a followed environment', () => {
       code: 'WORKING_DIRECTORY_UNAVAILABLE',
     })
   })
+
+  it('recovers a finished descendant after its parent Session is no longer live', async () => {
+    const f = await fixture()
+    const child = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('environment-finished-child'),
+      meta: { cwd: f.origin, parentSession: f.agent.session.id, origin: 'subagent' },
+    })
+    const childId = child.agent.session.id
+    await f.ctx.sessions.flush(child.agent.session)
+    await child.dispose()
+    await rename(f.origin, f.moved)
+    await f.ctx.workspaceRegistry.environments.setResources(f.workspace.defaultEnvironmentId, [
+      { kind: 'dir', path: f.moved },
+    ])
+    await mkdir(f.origin)
+    const resumed = await f.ctx.agents.resume({ resumeSessionId: childId })
+    await expect(f.ctx.workingDirectory.ensure(resumed.agent)).resolves.toBe(f.moved)
+  })
+
+  it('keeps a finished descendant that works in an independent checkout', async () => {
+    const f = await fixture()
+    const child = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('environment-independent-child'),
+      meta: { cwd: f.origin, parentSession: f.agent.session.id, origin: 'subagent' },
+    })
+    const childId = child.agent.session.id
+    await f.ctx.workingDirectory.set(child.agent, f.independent)
+    await f.ctx.sessions.flush(child.agent.session)
+    await child.dispose()
+    await rename(f.origin, f.moved)
+    await f.ctx.workspaceRegistry.environments.setResources(f.workspace.defaultEnvironmentId, [
+      { kind: 'dir', path: f.moved },
+    ])
+    const resumed = await f.ctx.agents.resume({ resumeSessionId: childId })
+    await expect(f.ctx.workingDirectory.ensure(resumed.agent)).resolves.toBe(f.independent)
+  })
+
+  it('recovers a nested descendant after the intermediate Session is no longer live', async () => {
+    const f = await fixture()
+    const child = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('environment-cold-child'),
+      meta: { cwd: f.origin, parentSession: f.agent.session.id, origin: 'subagent' },
+    })
+    const grandchild = await f.ctx.agents.create({
+      sessionId: brandString<SessionId>('environment-cold-grandchild'),
+      meta: { cwd: f.origin, parentSession: child.agent.session.id, origin: 'subagent' },
+    })
+    const grandchildId = grandchild.agent.session.id
+    await f.ctx.sessions.flush(grandchild.agent.session)
+    await f.ctx.sessions.flush(child.agent.session)
+    await grandchild.dispose()
+    await child.dispose()
+    await rename(f.origin, f.moved)
+    await f.ctx.workspaceRegistry.environments.setResources(f.workspace.defaultEnvironmentId, [
+      { kind: 'dir', path: f.moved },
+    ])
+    await mkdir(f.origin)
+    const resumed = await f.ctx.agents.resume({ resumeSessionId: grandchildId })
+    await expect(f.ctx.workingDirectory.ensure(resumed.agent)).resolves.toBe(f.moved)
+  })
+
+  it('does not recover a Session whose original directory was deleted and whose environment still names it', async () => {
+    const f = await fixture()
+    await rm(f.origin, { recursive: true })
+    await expect(f.ctx.workingDirectory.ensure(f.agent)).rejects.toMatchObject({
+      name: 'WorkingDirectoryError',
+      code: 'WORKING_DIRECTORY_UNAVAILABLE',
+    })
+  })
 })
