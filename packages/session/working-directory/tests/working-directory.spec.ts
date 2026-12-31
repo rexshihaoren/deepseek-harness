@@ -130,6 +130,7 @@ describe('Session working directories', () => {
     f.agent.session.append('workspace-root/change', { cwd: child, host: { id: 'build', cwd: '/srv/app' } })
     expect(f.ctx.workingDirectory.get(f.agent.session)).toBe(child)
     await expect(f.ctx.workingDirectory.ensure(f.agent)).resolves.toBe(child)
+    await expect(f.ctx.workingDirectory.ensure(f.agent)).resolves.toBe(child)
     const restored = await createLiveSession(f.ctx, {
       id: brandString<SessionId>('restored-host'), meta: { cwd: f.root }, seed: f.agent.session.snapshotEvents(),
     })

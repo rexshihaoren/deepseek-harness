@@ -3,15 +3,17 @@
  * @module @deepseek-ai/dsh-working-directory
  */
 
-import { isAbsolute } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import type { Workspace, WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 import { WorkingDirectoryError } from './error.ts'
 import type { WorkingDirectoryHost } from './types.ts'
 
@@ -96,6 +98,18 @@ declare module '@deepseek-ai/dsh-session/types' {
       }
     }
   }
+}
+
+/**
+ * Whether `path` is `root` or a directory inside it.
+ * @param path - candidate directory.
+ * @param root - directory that may contain `path`.
+ * @returns true when the two paths name the same directory or `path` is nested under `root`.
+ */
+function isSameOrWithin(path: string, root: string): boolean {
+  if (path === root) return true
+  const nested = relative(root, path)
+  return nested !== '' && nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested)
 }
 
 /** Deployment default for Sessions without an original project directory. */
@@ -192,14 +206,18 @@ export class WorkingDirectoryService extends Service {
 
   /**
    * Validate the current directory and restore the original project when it disappeared.
+   * When the Session still works in its original project and that project is no longer a directory of the
+   * environment the Session follows, recover to the environment's main directory if it exists. An independent
+   * directory outside the original project stays selected.
    * @param agent - live or unpublished Agent owning the Session.
    * @param signal - cancellation for filesystem inspection.
    * @returns the existing directory; a recovery is committed before fulfillment in one event, which keeps the
    *   execution host the Session selected. A recovery on an execution host queues no notice, because the notice
    *   would report local directories the Session's tool calls do not use. A notice failure is warned without
    *   reverting the committed state.
-   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also
-   *   unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.
+   * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when neither the original project nor
+   *   the followed environment's main directory is available, or the service is disposed, or the rejection of a
+   *   `working-directory/access` listener.
    */
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
@@ -209,20 +227,33 @@ export class WorkingDirectoryService extends Service {
       control.throwIfAborted()
       agent.ctx.fiber.assertLive()
       if (info?.type === 'directory') {
+        const followed = await this.displacedProjectRecovery(agent.session, current, control)
+        if (followed !== undefined) {
+          this.commit(agent, followed, true, control, this.host(agent.session) ?? null)
+          return followed
+        }
         if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) {
           agent.session.append('workspace-root/change', { cwd: current })
         }
         return current
       }
       const original = agent.session.header.cwd ?? this.defaultDirectory
-      const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(
+      if (current !== original) {
+        const restoredOriginal = await this.existingDirectory(original, control)
+        if (restoredOriginal !== undefined) {
+          this.commit(agent, restoredOriginal, true, control, this.host(agent.session) ?? null)
+          return restoredOriginal
+        }
+      }
+      const followed = await this.existingEnvironmentMain(agent.session, control)
+      if (followed !== undefined) {
+        this.commit(agent, followed, true, control, this.host(agent.session) ?? null)
+        return followed
+      }
+      throw new WorkingDirectoryError(
         `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
         'WORKING_DIRECTORY_UNAVAILABLE',
-      ))
-      // The recovery keeps the selected execution host, so a Session whose calls run on a host is not returned to
-      // this machine by a directory that disappeared.
-      this.commit(agent, restored, true, control, this.host(agent.session) ?? null)
-      return restored
+      )
     }))
   }
 
@@ -284,6 +315,86 @@ export class WorkingDirectoryService extends Service {
       this.commit(agent, directory, false, control, host, false)
       return directory
     }))
+  }
+
+  /**
+   * Recover a Session that still works in its original project after that project left the followed environment.
+   * @param session - Session whose directory is under inspection.
+   * @param current - recorded working directory that still exists.
+   * @param signal - cancellation for filesystem inspection.
+   * @returns the environment main directory to recover to, or undefined when the Session should stay.
+   */
+  private async displacedProjectRecovery(session: Session, current: string, signal: AbortSignal): Promise<string | undefined> {
+    const original = session.header.cwd
+    if (original === undefined || !isSameOrWithin(current, original)) return undefined
+    const environment = this.followedEnvironment(session)
+    if (environment === undefined) return undefined
+    if (environment.resources.some(resource => isSameOrWithin(original, resource.path) || isSameOrWithin(current, resource.path))) {
+      return undefined
+    }
+    const main = await this.existingDirectory(environment.main, signal)
+    if (main === undefined || main === current) return undefined
+    return main
+  }
+
+  /**
+   * Read the followed environment's main directory when it exists.
+   * @param session - Session whose environment is requested.
+   * @param signal - cancellation for filesystem inspection.
+   * @returns the existing main directory, or undefined when the Session follows none or the directory is missing.
+   */
+  private async existingEnvironmentMain(session: Session, signal: AbortSignal): Promise<string | undefined> {
+    const environment = this.followedEnvironment(session)
+    if (environment === undefined) return undefined
+    return this.existingDirectory(environment.main, signal)
+  }
+
+  /**
+   * Resolve the environment a Session follows from workspace membership, including an unattached descendant
+   * whose accounted ancestor is live or stored in the registry.
+   * @param session - Session whose environment is requested.
+   * @returns the environment id, main directory, and resource paths, or undefined.
+   */
+  private followedEnvironment(session: Session): { main: string; resources: readonly { path: string }[] } | undefined {
+    const registry = this.ctx.get('workspaceRegistry')
+    if (registry === undefined) return undefined
+    const workspace = this.owningWorkspace(session.header, registry)
+    if (workspace === undefined) return undefined
+    const environment = registry.environments.require(workspace.defaultEnvironmentId)
+    return { main: environment.resources[0].path, resources: environment.resources }
+  }
+
+  /**
+   * Find the workspace that accounts a Session or one of its live ancestors.
+   * @param header - Session header under inspection.
+   * @param registry - mounted workspace registry.
+   * @returns the owning workspace, or undefined.
+   */
+  private owningWorkspace(
+    header: SessionHeader,
+    registry: WorkspaceRegistry,
+  ): Workspace | undefined {
+    const direct = registry.resolveBySession(header.id)
+    if (direct !== undefined) return direct
+    let parentSession = header.parentSession
+    const seen = new Set<SessionId>([header.id])
+    while (parentSession !== undefined && !seen.has(parentSession)) {
+      seen.add(parentSession)
+      const workspace = registry.resolveBySession(parentSession)
+      if (workspace !== undefined) return workspace
+      const parent = this.ctx.get('agents')?.get(parentSession)
+      parentSession = parent?.session.header.parentSession
+    }
+    return undefined
+  }
+
+  /** Resolve `path` to an existing directory, or undefined when it is missing. */
+  private async existingDirectory(path: string, signal: AbortSignal): Promise<string | undefined> {
+    const target = await this.ctx.fs.resolve(path, { signal })
+    const info = await this.ctx.fs.stat(target, signal)
+    signal.throwIfAborted()
+    if (info?.type !== 'directory') return undefined
+    return this.ctx.fs.processPath(target)
   }
 
   private async directory(

@@ -1,5 +1,5 @@
 ---
-description: "Change one Session’s working directory while existing processes retain theirs. The selected directory survives replay, and each directory change queues a notice for the model. A missing directory restores the original project when it remains available."
+description: "Change one Session’s working directory while existing processes retain theirs. The selected directory survives replay, and each directory change queues a notice for the model. A missing directory restores the original project, or the followed environment’s main directory when that project left the environment."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Change one Session’s working directory while existing processes retain theirs. The selected directory survives replay, and each directory change queues a notice for the model. A missing directory restores the original project when it remains available.
+Change one Session’s working directory while existing processes retain theirs. The selected directory survives replay, and each directory change queues a notice for the model. A missing directory restores the original project, or the followed environment’s main directory when that project left the environment.
 
 ## Table of Contents
 
@@ -86,7 +86,7 @@ Append-only: a notice follows retained history and leaves the stable system-prom
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Stored directory changes** — a Session stored by an earlier release resumes in its original project, even when it had entered a worktree or its model had changed directory. `enter_worktree` or another Host move returns it to the worktree.
-- **Missing original project** — when the current directory and the original project are both unavailable, `ensure` rejects; `dsh-working-directory-context` calls it before every prompt assembly, so every model turn fails, including chat-only turns. The service does not choose or recreate a repository. Restore the original directory, or use SDK `setWorkingDirectory` (`set_working_directory` in Python) or `ctx.workingDirectory.set` to select an existing absolute directory before retrying. Existing shells retain their process-local directories.
+- **Missing original project** — when the current directory, the original project, and the followed environment's main directory are all unavailable, `ensure` rejects; `dsh-working-directory-context` calls it before every prompt assembly, so every model turn fails, including chat-only turns. The service does not choose or recreate a repository. Restore the original directory, update the environment to an existing directory, or use SDK `setWorkingDirectory` (`set_working_directory` in Python) or `ctx.workingDirectory.set` to select an existing absolute directory before retrying. Existing shells retain their process-local directories.
 
 <a id="dev-note"></a>
 ### Dev Note
