@@ -6476,10 +6476,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'ensure(agent: Agent, signal?: AbortSignal): Promise<string>',
-        description: 'Validate the current directory and restore the original project when it disappeared.',
+        description: 'Validate the current directory and restore the original project when it disappeared. When the Session still works in its original project and that project is no longer a directory of the environment the Session follows, recover to the environment\'s main directory if it exists. An independent directory outside the original project stays selected.',
         parameters: [{ name: 'agent', description: 'live or unpublished Agent owning the Session.' }, { name: 'signal', description: 'cancellation for filesystem inspection.' }],
         returns: 'the existing directory; a recovery is committed before fulfillment in one event, which keeps the execution host the Session selected. A recovery on an execution host queues no notice, because the notice would report local directories the Session\'s tool calls do not use. A notice failure is warned without reverting the committed state.',
-        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.'],
+        throws: ['{@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when neither the original project nor the followed environment\'s main directory is available, or the service is disposed, or the rejection of a `working-directory/access` listener.'],
       },
       {
         signature: 'set(agent: Agent, path: string, signal?: AbortSignal, host?: WorkingDirectoryHost | null): Promise<string>',

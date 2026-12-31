@@ -6,7 +6,7 @@ Session 的当前目录由 [`dsh-working-directory`](../../packages/session/work
 
 ## 目录选择
 
-`ctx.workingDirectory.get(session)` 读取日志中的值。`ensure(agent)` 验证它，并在目录消失时恢复原始项目；恢复会保留 Session 所选的执行主机。`set(agent, path, signal?, host?)` 验证并记录由 Host 操作选定的移动，例如创建工作树、forge 面板或 SDK 请求，以及该操作同时选定的执行主机。`setHost(agent, host, signal?)` 只记录选择，并保持目录不变。二者都按原样记录主机，不检查该主机是否已注册，也不检查 Session 是否可以使用它；模型没有可以移动目录的工具。同一个 Session 的 `ensure`、`set` 和 `setHost` 按调用顺序逐个运行，每个操作都经过 `working-directory/access`，其请求指明这次访问将选择的执行主机，因此监听器可以拒绝这次访问。header 没有目录的 Session 使用配置的运行时回退目录；回退目录不可用时返回错误。
+`ctx.workingDirectory.get(session)` 读取日志中的值。`ensure(agent)` 验证它，并在目录消失时恢复原始项目；若 Session 仍在该项目中工作，而该项目已不再是 Session 所跟随环境的目录，且环境主目录存在，则恢复到该主目录。未挂接的后代跟随记账其存活或已存储祖先的工作区环境。恢复会保留 Session 所选的执行主机。原始项目之外的独立目录保持不变。`set(agent, path, signal?, host?)` 验证并记录由 Host 操作选定的移动，例如创建工作树、forge 面板或 SDK 请求，以及该操作同时选定的执行主机。`setHost(agent, host, signal?)` 只记录选择，并保持目录不变。二者都按原样记录主机，不检查该主机是否已注册，也不检查 Session 是否可以使用它；模型没有可以移动目录的工具。同一个 Session 的 `ensure`、`set` 和 `setHost` 按调用顺序逐个运行，每个操作都经过 `working-directory/access`，其请求指明这次访问将选择的执行主机，因此监听器可以拒绝这次访问。header 没有目录的 Session 使用配置的运行时回退目录；回退目录不可用时返回错误。
 
 `get` 是读取 Session 目录的唯一接口：相对路径从它解析，跟随 Session 检出的一切也以它为工作区根。服务记录的每次变更都是 `workspace-root/change`，而服务是该事件唯一的写入方。写于模型还能移动目录时期的日志含有 `working-directory/change` 事件，现在没有写入方。服务忽略它们：这样的 Session 在原始项目中恢复，或在最近一条 `workspace-root/change` 的目录中恢复。
 
@@ -55,14 +55,18 @@ host(session: Session): { readonly id: string; readonly cwd: string } | undefine
 
 /**
  * Validate the current directory and restore the original project when it disappeared.
+ * When the Session still works in its original project and that project is no longer a directory of the
+ * environment the Session follows, recover to the environment's main directory if it exists. An independent
+ * directory outside the original project stays selected.
  * @param agent - live or unpublished Agent owning the Session.
  * @param signal - cancellation for filesystem inspection.
  * @returns the existing directory; a recovery is committed before fulfillment in one event, which keeps the
  *   execution host the Session selected. A recovery on an execution host queues no notice, because the notice
  *   would report local directories the Session's tool calls do not use. A notice failure is warned without
  *   reverting the committed state.
- * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when the original project is also
- *   unavailable or the service is disposed, or the rejection of a `working-directory/access` listener.
+ * @throws {@link WorkingDirectoryError} `WORKING_DIRECTORY_UNAVAILABLE` when neither the original project nor
+ *   the followed environment's main directory is available, or the service is disposed, or the rejection of a
+ *   `working-directory/access` listener.
  */
 ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 

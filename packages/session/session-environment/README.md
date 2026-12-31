@@ -64,7 +64,7 @@ The plugin writes the record at the first step of a turn, before the directories
 
 A Session that neither rule covers follows none, and its next turn asks again. Joining a workspace writes nothing: a Session created in a workspace carries the record from its first turn on, and a Session that was stored before this plugin existed, or imported, from its next turn on. From then on the Session follows that environment by id, so a new main directory of the environment does not end it. A Session that started in none of the environment's directories gains all of them. A record that cannot be written is logged; that turn runs without other directories, and the next turn writes it.
 
-The plugin never replaces or removes a recorded environment, and no operation makes a Session follow another one. Deleting a workspace deletes its environment: a Session that followed it keeps the record and its own directory, and has no other directory from its next turn on. The Session's own main folder and current directory never move.
+The plugin never replaces or removes a recorded environment, and no operation makes a Session follow another one. Deleting a workspace deletes its environment: a Session that followed it keeps the record and its own directory, and has no other directory from its next turn on. Replacing an environment's resources writes no Session event. A Session that still works in its original project, including an unattached descendant of a Session that workspace accounts, recovers to the environment's main directory on the next `workingDirectory.ensure` when that project is no longer an environment directory.
 
 -----
 
